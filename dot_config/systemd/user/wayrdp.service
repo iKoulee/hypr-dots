@@ -1,0 +1,24 @@
+[Unit]
+Description=wayrdp (RDP server sdílející běžící Hyprland session)
+Documentation=https://github.com/danilofalcao/wayrdp
+PartOf=hyprland-session.target
+After=hyprland-session.target
+# Bez balíčku (just install-wayrdp) nebo bez hesla (just rdp-setup) se služba
+# tiše přeskočí, místo aby po `just bootstrap` padala ve smyčce.
+ConditionPathExists=%h/.nix-profile/bin/wayrdp
+ConditionPathExists=%h/.config/wayrdp/wayrdp.conf
+StartLimitBurst=3
+StartLimitIntervalSec=60
+
+[Service]
+# Virtuální klávesnice si nese vlastní keymapu. Bez XKB_DEFAULT_* by wayrdp četl
+# /etc/X11/xorg.conf.d/00-keyboard.conf, který tu není, a spadl by na holé `us`.
+# Hodnoty musí sedět na kb_layout/kb_options v hyprland.lua.
+Environment=XKB_DEFAULT_LAYOUT=us,cz XKB_DEFAULT_OPTIONS=grp:win_space_toggle
+# LD_LIBRARY_PATH řeší wrapper v nix/wayrdp.nix, UnsetEnvironment= tu netřeba.
+ExecStart=%h/.nix-profile/bin/wayrdp
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=hyprland-session.target

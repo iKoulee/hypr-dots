@@ -3,6 +3,11 @@
 # v integrovaném terminálu by recepty padaly na "no such file or directory".
 chezmoi := "chezmoi --source=" + justfile_directory()
 
+# RDP (wayrdp). 3389 drží systémový gnome-remote-desktop (GNOME Remote Login přes GDM).
+rdp_port := "3390"
+rdp_lan := "192.168.88.0/24"
+rdp_vpn_if := "wg0"
+
 default:
     @just --list
 
@@ -21,11 +26,11 @@ status:
 # Povolit a spustit systemd user services
 enable-services:
     systemctl --user daemon-reload
-    systemctl --user enable --now waybar.service hyprpaper.service mako.service keepassxc.service hyprpolkitagent.service playerctld.service hypr-hud.service
+    systemctl --user enable --now waybar.service hyprpaper.service mako.service keepassxc.service hyprpolkitagent.service playerctld.service hypr-hud.service wayrdp.service
 
 # Zakázat systemd user services
 disable-services:
-    systemctl --user disable --now waybar.service hyprpaper.service mako.service keepassxc.service hyprpolkitagent.service playerctld.service hypr-hud.service
+    systemctl --user disable --now waybar.service hyprpaper.service mako.service keepassxc.service hyprpolkitagent.service playerctld.service hypr-hud.service wayrdp.service
 
 # Reload Hyprland konfigurace (bez restartu)
 reload:
@@ -135,6 +140,59 @@ players:
 # Vyvolat okno aktivního přehrávače (test pravého kliku ve waybaru)
 player-raise:
     ~/.local/bin/hypr-player raise
+
+# callPackage přes registry nixpkgs, stejný jako zbytek profilu; --impure kvůli getFlake.
+# Aktualizace = `nix profile remove wayrdp` + znovu tenhle recept (upgrade --expr neumí).
+# Nainstalovat wayrdp (RDP server) z nix/wayrdp.nix — v nixpkgs není
+install-wayrdp:
+    nix profile add --impure --expr '(builtins.getFlake "nixpkgs").legacyPackages.x86_64-linux.callPackage {{ justfile_directory() }}/nix/wayrdp.nix {}'
+
+# Nastavit RDP heslo a zapsat ~/.config/wayrdp/wayrdp.conf (mimo chezmoi, repo je veřejné)
+rdp-setup:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir="${XDG_CONFIG_HOME:-$HOME/.config}/wayrdp"
+    read -rsp "RDP heslo pro '$USER': " pw; echo
+    read -rsp "Znovu: " pw2; echo
+    [[ -n "$pw" && "$pw" == "$pw2" ]] || { echo "Hesla jsou prázdná nebo se liší." >&2; exit 1; }
+    # Heslo jde stdinem, ne argumentem — v argv by bylo vidět v ps.
+    hash=$(printf '%s\n' "$pw" | ~/.nix-profile/bin/wayrdp --hash-password)
+    unset pw pw2
+    install -d -m 700 "$dir"
+    umask 077
+    printf '%s\n' \
+        "# Generováno 'just rdp-setup'. Nespravuje chezmoi — obsahuje hash hesla." \
+        "port = {{ rdp_port }}" \
+        "# Přístup omezuje ufw (just rdp-firewall), ne bind." \
+        "bind = 0.0.0.0" \
+        "username = $USER" \
+        "password_hash = $hash" > "$dir/wayrdp.conf"
+    XKB_DEFAULT_LAYOUT=us,cz XKB_DEFAULT_OPTIONS=grp:win_space_toggle ~/.nix-profile/bin/wayrdp --check
+    systemctl --user restart wayrdp.service
+    systemctl --user --no-pager status wayrdp.service | head -3
+
+# Ověřit, že kompozitor i konfigurace stačí na RDP (neotevírá port)
+rdp-check:
+    XKB_DEFAULT_LAYOUT=us,cz XKB_DEFAULT_OPTIONS=grp:win_space_toggle ~/.nix-profile/bin/wayrdp --check
+
+# Restartovat RDP server (odpojí připojeného klienta)
+restart-rdp:
+    systemctl --user restart wayrdp.service
+
+# Log RDP serveru — přihlášení, odpojení, chyby vyjednávání
+rdp-log:
+    journalctl --user -u wayrdp.service -n 60 --no-pager
+
+# Povolit RDP port v ufw z LAN a z WireGuardu (stav stroje, ne chezmoi; chce sudo)
+rdp-firewall:
+    sudo ufw allow from {{ rdp_lan }} to any port {{ rdp_port }} proto tcp comment 'wayrdp LAN'
+    sudo ufw allow in on {{ rdp_vpn_if }} to any port {{ rdp_port }} proto tcp comment 'wayrdp WireGuard'
+    sudo ufw status | grep {{ rdp_port }}
+
+# Odebrat RDP pravidla z ufw (rollback rdp-firewall)
+rdp-firewall-off:
+    sudo ufw delete allow from {{ rdp_lan }} to any port {{ rdp_port }} proto tcp
+    sudo ufw delete allow in on {{ rdp_vpn_if }} to any port {{ rdp_port }} proto tcp
 
 # První nasazení na nový stroj: apply + enable
 bootstrap: apply enable-services enable-keyring-integration

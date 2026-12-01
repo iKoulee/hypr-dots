@@ -62,6 +62,18 @@ touch ~/.config/quickshell/hypr-hud/.qmlls.ini
 
 Bez `nixGL` panel **tiše nenaběhne** — quickshell se spustí, načte config a pak skončí na `EGL not available` → `Failed to create RHI`, takže se okno nevykreslí a v `journalctl --user -u hypr-hud` je jen varování. Podrobnosti a naměřená tabulka jsou v sekci Control center v `CLAUDE.md`.
 
+## Instalace RDP serveru (wayrdp)
+
+Vzdálený přístup k běžící session běžným RDP klientem (mstsc, Remmina, FreeRDP) na portu **3390**. wayrdp v nixpkgs není, balíček je v `nix/wayrdp.nix`:
+
+```bash
+just install-wayrdp   # sestaví a nainstaluje do nix profilu
+just rdp-setup        # zeptá se na RDP heslo, zapíše ~/.config/wayrdp/wayrdp.conf, spustí službu
+just rdp-firewall     # sudo: povolí 3390 v ufw z LAN (192.168.88.0/24) a z wg0
+```
+
+Přihlašovací jméno je tvůj uživatel, heslo to z `rdp-setup` (není to systémové heslo). Při prvním připojení klient ukáže self-signed certifikát — otisk si ověř a zapamatuj. Funguje to jen s přihlášenou session; po odhlášení se port zavře. Podrobnosti a omezení jsou v sekci Vzdálená plocha (RDP) v `CLAUDE.md`.
+
 ## Instalace KeePassXC a polkit agenta
 
 ```bash

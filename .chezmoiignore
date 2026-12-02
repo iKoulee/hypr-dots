@@ -12,3 +12,6 @@ justfile
 # diff`. Pro doplňování v editoru si ho vytvoř prázdný ručně:
 #   touch ~/.config/quickshell/hypr-hud/.qmlls.ini
 .config/quickshell/hypr-hud/.qmlls.ini
+
+# Vlastní nix derivace (wayrdp). Instaluje je justfile, do $HOME nepatří.
+nix

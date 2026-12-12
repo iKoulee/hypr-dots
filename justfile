@@ -7,6 +7,12 @@ chezmoi := "chezmoi --source=" + justfile_directory()
 rdp_port := "3390"
 rdp_lan := "192.168.88.0/24"
 rdp_vpn_if := "wg0"
+# Config natvrdo v ~/.config, stejně jako WAYRDP_CONFIG a ConditionPathExists ve wayrdp.service.
+rdp_conf := env_var("HOME") / ".config/wayrdp/wayrdp.conf"
+# Keymapa virtuální klávesnice — musí sedět na hyprland.lua i Environment= ve wayrdp.service.
+rdp_xkb := "XKB_DEFAULT_LAYOUT=us,cz XKB_DEFAULT_OPTIONS=grp:win_space_toggle"
+# Ze zdroje, ne z ~/.local/bin: recept musí fungovat i před `just apply` a z worktree.
+rdp_guard := justfile_directory() / "dot_local/bin/executable_wayrdp-guard"
 
 default:
     @just --list
@@ -142,38 +148,55 @@ player-raise:
     ~/.local/bin/hypr-player raise
 
 # callPackage přes registry nixpkgs, stejný jako zbytek profilu; --impure kvůli getFlake.
+# Cesta jako řetězec (`/. + "…"`), ne holý path literál — ten by na mezeře v cestě spadl.
 # Aktualizace = `nix profile remove wayrdp` + znovu tenhle recept (upgrade --expr neumí).
 # Nainstalovat wayrdp (RDP server) z nix/wayrdp.nix — v nixpkgs není
 install-wayrdp:
-    nix profile add --impure --expr '(builtins.getFlake "nixpkgs").legacyPackages.x86_64-linux.callPackage {{ justfile_directory() }}/nix/wayrdp.nix {}'
+    nix profile add --impure --expr '(builtins.getFlake "nixpkgs").legacyPackages.x86_64-linux.callPackage (/. + "{{ justfile_directory() }}/nix/wayrdp.nix") {}'
 
 # Nastavit RDP heslo a zapsat ~/.config/wayrdp/wayrdp.conf (mimo chezmoi, repo je veřejné)
 rdp-setup:
     #!/usr/bin/env bash
     set -euo pipefail
-    dir="${XDG_CONFIG_HOME:-$HOME/.config}/wayrdp"
+    conf="{{ rdp_conf }}"
+    dir="${conf%/*}"
     read -rsp "RDP heslo pro '$USER': " pw; echo
     read -rsp "Znovu: " pw2; echo
     [[ -n "$pw" && "$pw" == "$pw2" ]] || { echo "Hesla jsou prázdná nebo se liší." >&2; exit 1; }
     # Heslo jde stdinem, ne argumentem — v argv by bylo vidět v ps.
     hash=$(printf '%s\n' "$pw" | ~/.nix-profile/bin/wayrdp --hash-password)
     unset pw pw2
+    # Na síť jen za zapnutým ufw, jinak loopback. Přepínají to rdp-firewall / rdp-firewall-off.
+    if "{{ rdp_guard }}" firewall 2>/dev/null; then
+        bind=0.0.0.0
+    else
+        bind=127.0.0.1
+        echo "ufw není zapnutý → bind = 127.0.0.1. Ze sítě to otevře až 'just rdp-firewall'." >&2
+    fi
     install -d -m 700 "$dir"
-    umask 077
+    # mktemp zakládá 0600 a mv práva přenese, takže hash nezůstane čitelný ani
+    # po starším configu s volnějšími právy (umask by na existující soubor nesáhl).
+    tmp=$(mktemp "$dir/.wayrdp.conf.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
     printf '%s\n' \
         "# Generováno 'just rdp-setup'. Nespravuje chezmoi — obsahuje hash hesla." \
         "port = {{ rdp_port }}" \
-        "# Přístup omezuje ufw (just rdp-firewall), ne bind." \
-        "bind = 0.0.0.0" \
+        "# 0.0.0.0 jen za zapnutým ufw (just rdp-firewall), jinak 127.0.0.1. Hlídá wayrdp-guard." \
+        "bind = $bind" \
         "username = $USER" \
-        "password_hash = $hash" > "$dir/wayrdp.conf"
-    XKB_DEFAULT_LAYOUT=us,cz XKB_DEFAULT_OPTIONS=grp:win_space_toggle ~/.nix-profile/bin/wayrdp --check
+        "password_hash = $hash" > "$tmp"
+    # Nanečisto proti dočasnému souboru — při chybě zůstane platný config beze změny.
+    env {{ rdp_xkb }} WAYRDP_CONFIG="$tmp" ~/.nix-profile/bin/wayrdp --check
+    mv -f "$tmp" "$conf"
+    trap - EXIT
     systemctl --user restart wayrdp.service
-    systemctl --user --no-pager status wayrdp.service | head -3
+    # `status` vrací 3, když služba neběží; výpis je tu jen pro informaci.
+    systemctl --user --no-pager status wayrdp.service | head -3 || true
 
 # Ověřit, že kompozitor i konfigurace stačí na RDP (neotevírá port)
 rdp-check:
-    XKB_DEFAULT_LAYOUT=us,cz XKB_DEFAULT_OPTIONS=grp:win_space_toggle ~/.nix-profile/bin/wayrdp --check
+    env {{ rdp_xkb }} WAYRDP_CONFIG="{{ rdp_conf }}" ~/.nix-profile/bin/wayrdp --check
+    "{{ rdp_guard }}" config "{{ rdp_conf }}"
 
 # Restartovat RDP server (odpojí připojeného klienta)
 restart-rdp:
@@ -183,14 +206,28 @@ restart-rdp:
 rdp-log:
     journalctl --user -u wayrdp.service -n 60 --no-pager
 
-# Povolit RDP port v ufw z LAN a z WireGuardu (stav stroje, ne chezmoi; chce sudo)
+# Povolit RDP port v ufw z LAN a z WireGuardu a pustit wayrdp na síť (stav stroje; chce sudo)
 rdp-firewall:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # ufw se tu schválně nezapíná — může odříznout SSH a jiné služby, to je ruční krok.
+    "{{ rdp_guard }}" firewall || { echo "Zapni ufw ručně ('sudo ufw enable', pozor na SSH) a recept zopakuj." >&2; exit 1; }
     sudo ufw allow from {{ rdp_lan }} to any port {{ rdp_port }} proto tcp comment 'wayrdp LAN'
     sudo ufw allow in on {{ rdp_vpn_if }} to any port {{ rdp_port }} proto tcp comment 'wayrdp WireGuard'
     sudo ufw status | grep {{ rdp_port }}
+    if [[ -f "{{ rdp_conf }}" ]]; then
+        sed -i -E 's/^([[:space:]]*bind[[:space:]]*=).*/\1 0.0.0.0/' "{{ rdp_conf }}"
+        systemctl --user restart wayrdp.service
+    fi
 
-# Odebrat RDP pravidla z ufw (rollback rdp-firewall)
+# Odebrat RDP pravidla z ufw a vrátit wayrdp na loopback (rollback rdp-firewall)
 rdp-firewall-off:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -f "{{ rdp_conf }}" ]]; then
+        sed -i -E 's/^([[:space:]]*bind[[:space:]]*=).*/\1 127.0.0.1/' "{{ rdp_conf }}"
+        systemctl --user restart wayrdp.service
+    fi
     sudo ufw delete allow from {{ rdp_lan }} to any port {{ rdp_port }} proto tcp
     sudo ufw delete allow in on {{ rdp_vpn_if }} to any port {{ rdp_port }} proto tcp
 

@@ -1228,12 +1228,35 @@ a znovu recept. Derivace řeší tři věci, na které by holý build narazil:
 
 `~/.config/wayrdp/wayrdp.conf` **nespravuje chezmoi** — obsahuje scrypt hash hesla a repo
 je veřejné. Generuje ho `just rdp-setup` (heslo dvakrát bez echa, do `wayrdp --hash-password`
-jde stdinem, ne argumentem). Username je `$USER`, `bind = 0.0.0.0`.
+jde stdinem, ne argumentem). Username je `$USER`. Config se píše do dočasného souboru
+z `mktemp` (0600), ověří se `wayrdp --check` přes `WAYRDP_CONFIG` a teprve pak se přes `mv`
+nahradí — při chybě zůstane starý config a práva 0600 platí i tam, kde dřív byla volnější.
 
-Přístup omezuje **ufw, ne bind**: `just rdp-firewall` povolí 3390 z `192.168.88.0/24`
-a na rozhraní `wg0`, `just rdp-firewall-off` je rollback. Je to stav stroje a chce sudo,
-stejně jako `enable-keyring-integration`. wayrdp nemá NLA, lockout ani throttling —
-do internetu nevystavovat.
+**Cesta je natvrdo `~/.config`, ne `$XDG_CONFIG_HOME`.** wayrdp `XDG_CONFIG_HOME` sám
+respektuje, ale unit v `ConditionPathExists=` umí jen `%h`, takže s jiným XDG by recept
+zapsal jinam, než kam se dívá služba, a ta by se tiše přeskočila. Proto unit nastavuje
+`WAYRDP_CONFIG=%h/.config/wayrdp/wayrdp.conf` a justfile má stejnou cestu v `rdp_conf`.
+
+Přístup omezuje **ufw** a **bind mimo loopback je jen za zapnutým ufw** — wayrdp nemá NLA,
+lockout ani throttling, takže s vypnutým ufw by `bind = 0.0.0.0` otevřel port celé síti.
+Na tomhle stroji byl ufw v době zavedení vypnutý (`ENABLED=no` v `/etc/ufw/ufw.conf`),
+takže to není teoretická obava. Hlídá to `dot_local/bin/executable_wayrdp-guard`
+(nasazeno jako `~/.local/bin/wayrdp-guard`), který čte jen world-readable
+`/etc/ufw/ufw.conf` a `/etc/default/ufw`, takže sudo nepotřebuje:
+
+| kde | co |
+|-----|-----|
+| `ExecStartPre=` ve `wayrdp.service` | `wayrdp-guard config` — mimo loopback bez ufw služba nenaběhne |
+| `just rdp-setup` | zapíše `bind = 0.0.0.0` jen se zapnutým ufw, jinak `127.0.0.1` |
+| `just rdp-firewall` | bez zapnutého ufw skončí; jinak přidá pravidla (3390 z `192.168.88.0/24` a na `wg0`) a přepne bind na `0.0.0.0` |
+| `just rdp-firewall-off` | rollback — bind zpátky na `127.0.0.1`, pak smaže pravidla |
+| `just rdp-check` | `wayrdp --check` + `wayrdp-guard config` |
+
+ufw **samo nezapíná nic** — `sudo ufw enable` může odříznout SSH a jiné služby, je to ruční
+krok. Pravidla jsou stav stroje a chtějí sudo, stejně jako `enable-keyring-integration`.
+Do internetu nevystavovat ani tak. Justfile volá guard ze zdroje (`rdp_guard`), ne
+z `~/.local/bin`, aby fungoval i před `just apply` a z worktree. Guard hlídá jen stav
+při startu — když se ufw vypne za běhu, služba běží dál až do restartu.
 
 Unit má `ConditionPathExists=` na binárku i config, takže bez `install-wayrdp`
 a `rdp-setup` se tiše přeskočí a po `just bootstrap` nepadá ve smyčce.
@@ -1245,7 +1268,8 @@ a `rdp-setup` se tiše přeskočí a po `just bootstrap` nepadá ve smyčce.
 - Jen první `wl_output` v nativním rozlišení (5120×1440), jeden klient naráz, bez schránky,
   klient musí umět RemoteFX.
 - **Keymapa virtuální klávesnice je v unitu** (`XKB_DEFAULT_LAYOUT=us,cz`,
-  `XKB_DEFAULT_OPTIONS=grp:win_space_toggle`) a musí sedět na `kb_layout`/`kb_options`
+  `XKB_DEFAULT_OPTIONS=grp:win_space_toggle`) **a v proměnné `rdp_xkb` v `justfile`**
+  (pro `rdp-setup` a `rdp-check`), obojí musí sedět na `kb_layout`/`kb_options`
   v `hyprland.lua`. Bez nich wayrdp hledá `/etc/X11/xorg.conf.d/00-keyboard.conf`, který tu
   není, a spadne na `us`. mstsc posílá Win kombinace (a tedy i `Win+Space`) jen ve
   fullscreenu.
@@ -1326,4 +1350,5 @@ ji spustit z terminálu a číst traceback, ne ladit GL.
 ### Input layout
 
 Klávesnice `us,cz`, přepínání `Win+Space` (`kb_options = "grp:win_space_toggle"`).
-Na stejné hodnoty je nastavená keymapa virtuální klávesnice v `wayrdp.service`.
+Na stejné hodnoty je nastavená keymapa virtuální klávesnice v `wayrdp.service` a v `rdp_xkb`
+v `justfile` — při změně layoutu se přepisují všechna tři místa.

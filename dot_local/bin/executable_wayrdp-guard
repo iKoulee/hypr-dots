@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# wayrdp-guard — pustí wayrdp na síť jen za zapnutým ufw.
+#
+#   wayrdp-guard firewall         ufw je zapnutý a příchozí politika je DROP/REJECT
+#   wayrdp-guard config [SOUBOR]  bind v configu je loopback, nebo platí `firewall`
+#
+# wayrdp nemá NLA, lockout ani throttling a přístup omezuje jen ufw. Bez téhle
+# kontroly by `bind = 0.0.0.0` s vypnutým ufw otevřel port celé síti. Volá ji
+# ExecStartPre ve wayrdp.service a recepty rdp-setup / rdp-firewall v justfile.
+#
+# Čte jen world-readable soubory ufw, sudo nepotřebuje (na rozdíl od `ufw status`).
+set -euo pipefail
+
+firewall_ok() {
+    grep -qx 'ENABLED=yes' /etc/ufw/ufw.conf 2>/dev/null &&
+        grep -qE '^DEFAULT_INPUT_POLICY="?(DROP|REJECT)"?$' /etc/default/ufw 2>/dev/null
+}
+
+case "${1:-}" in
+firewall)
+    firewall_ok && exit 0
+    echo "wayrdp-guard: ufw není zapnutý s příchozí politikou DROP/REJECT" >&2
+    exit 1
+    ;;
+config)
+    conf="${2:-${WAYRDP_CONFIG:-$HOME/.config/wayrdp/wayrdp.conf}}"
+    # Poslední `bind` vyhrává; bez něj má wayrdp default 0.0.0.0.
+    bind=$(sed -nE 's/^[[:space:]]*bind[[:space:]]*=[[:space:]]*([^[:space:]#]+).*/\1/p' "$conf" | tail -n 1)
+    bind="${bind:-0.0.0.0}"
+    case "$bind" in
+    127.* | ::1 | localhost) exit 0 ;;
+    esac
+    firewall_ok && exit 0
+    echo "wayrdp-guard: bind = $bind, ale ufw není zapnutý s politikou DROP/REJECT — nestartuji." >&2
+    echo "wayrdp-guard: zapni ufw a spusť 'just rdp-firewall', nebo dej do $conf 'bind = 127.0.0.1'." >&2
+    exit 1
+    ;;
+*)
+    echo "usage: wayrdp-guard firewall | config [SOUBOR]" >&2
+    exit 2
+    ;;
+esac

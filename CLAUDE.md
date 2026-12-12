@@ -45,8 +45,9 @@ just --list           # přehled všech příkazů
 | `dot_local/share/wallpapers/` | `~/.local/share/wallpapers/` |
 | `dot_local/share/dbus-1/services/` | `~/.local/share/dbus-1/services/` |
 | `dot_config/modify_mimeapps.list` | `~/.config/mimeapps.list` (jen vynucené defaulty, zbytek souboru nechává) |
+| `nix/` | nenasazuje se — vlastní nix derivace (`wayrdp.nix`), instaluje je `just` |
 
-`CLAUDE.md`, `README.md` a `justfile` jsou v `.chezmoiignore` — chezmoi je nenasazuje.
+`CLAUDE.md`, `README.md`, `justfile` a `nix/` jsou v `.chezmoiignore` — chezmoi je nenasazuje.
 Tamtéž je i `.config/keepassxc` (obsahuje privátní KeeShare klíč a stav), takže KeePassXC
 se konfiguruje ručně v GUI — kroky jsou v `README.md`.
 
@@ -54,7 +55,7 @@ se konfiguruje ručně v GUI — kroky jsou v `README.md`.
 
 ### Autostart: systemd user services (preferovaná metoda)
 
-Waybar, hyprpaper, mako, keepassxc, hyprpolkitagent, playerctld a hypr-hud jsou spravovány jako **systemd user services**, ne spouštěny přímo z Hyprland configu. Řeší to problém s `PATH` při startu z display manageru a umožňuje `systemctl --user restart waybar` bez zásahu do Hyprlandu.
+Waybar, hyprpaper, mako, keepassxc, hyprpolkitagent, playerctld, hypr-hud a wayrdp jsou spravovány jako **systemd user services**, ne spouštěny přímo z Hyprland configu. Řeší to problém s `PATH` při startu z display manageru a umožňuje `systemctl --user restart waybar` bez zásahu do Hyprlandu.
 
 Startup sekvence v `hl.on("hyprland.start")`:
 1. `dbus-update-activation-environment` — exportuje `WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP`, `HYPRLAND_INSTANCE_SIGNATURE` do D-Bus (nutné pro XDG portaly a tray)
@@ -69,8 +70,8 @@ ve svém unitu.
 
 Unit soubory v `dot_config/systemd/user/`:
 
-- `hyprland-session.target` — seskupuje session services (`Wants=` waybar, hyprpaper, mako, keepassxc, hyprpolkitagent, playerctld, hypr-hud)
-- `waybar.service` / `hyprpaper.service` / `mako.service` / `keepassxc.service` / `hyprpolkitagent.service` / `playerctld.service` / `hypr-hud.service` — `PartOf=hyprland-session.target`, `Restart=on-failure`
+- `hyprland-session.target` — seskupuje session services (`Wants=` waybar, hyprpaper, mako, keepassxc, hyprpolkitagent, playerctld, hypr-hud, wayrdp)
+- `waybar.service` / `hyprpaper.service` / `mako.service` / `keepassxc.service` / `hyprpolkitagent.service` / `playerctld.service` / `hypr-hud.service` / `wayrdp.service` — `PartOf=hyprland-session.target`, `Restart=on-failure`
 
 Nová service pro autostart: vytvoř `.service` s `WantedBy=hyprland-session.target`, přidej ji
 do `Wants=` v targetu **a do seznamů v `enable-services`/`disable-services` v `justfile`** —
@@ -1168,6 +1169,134 @@ env -i HOME="$HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
   sh -c 'command -v libreoffice; libreoffice --version'
 ```
 
+### Vzdálená plocha (RDP)
+
+RDP do **běžící** Hyprland session, obdoba „Desktop Sharing“ v GNOME. Server je
+[wayrdp](https://github.com/danilofalcao/wayrdp) (MIT, FreeRDP 3), jede jako `wayrdp.service`
+na `hyprland-session.target` a poslouchá na **portu 3390**.
+
+Proč zrovna tohle:
+
+- **Hyprland vestavěné RDP nemá** a `gnome-remote-desktop` tu nepoběží — stojí na privátním
+  D-Bus API Mutteru (`org.gnome.Mutter.RemoteDesktop`).
+- **Portál cestou není.** `hyprland.portal` nabízí `Screenshot`, `ScreenCast`,
+  `GlobalShortcuts` a `InputCapture`, `RemoteDesktop` ne (upstream PR
+  hyprwm/xdg-desktop-portal-hyprland#448 je k 12/2026 otevřený). Proto nejde ani KRdp.
+- wayrdp mluví s kompozitorem napřímo. Potřebné protokoly 0.56 má, ověřeno `strings`
+  na `.Hyprland-wrapped`: `ext_output_image_capture_source_manager_v1`,
+  `ext_image_copy_capture_manager_v1`, `zwlr_screencopy_manager_v1`,
+  `zwlr_virtual_pointer_manager_v1`, `zwp_virtual_keyboard_manager_v1`.
+- Alternativy: wayvnc je VNC (jiný klient než mstsc), Lamco RDP server je pod Business
+  Source License.
+
+**Port 3389 drží systémový `gnome-remote-desktop-daemon --system`** — to je GNOME Remote
+Login přes GDM, který po přihlášení spustí *GNOME* session, ne Hyprland. Nechává se běžet,
+wayrdp proto sedí na 3390. Přenastavení je proměnná `rdp_port` v `justfile` (rdp-setup
+i ufw pravidla ji berou odtamtud).
+
+**wayrdp sdílí existující session, přihlásit neumí.** Po odhlášení zanikne target, s ním
+(`PartOf=`) i služba a port se zavře. RDP login do Hyprlandu neexistuje. Zamčená obrazovka
+naopak nevadí — klient vidí zámek a heslo napíše virtuální klávesnicí. Socket activation
+nepodporuje (port si binduje sám přes `listener->Open`). Capture session si otevře při
+startu, ale snímky si vyžádá až s aktivním klientem (`if (s->peer_activated)` v hlavní
+smyčce `rdp.c`), takže autostart naprázdno nic nestojí.
+
+#### Balíček: `nix/wayrdp.nix`
+
+V nixpkgs není, takže vlastní derivace, instalace `just install-wayrdp`
+(`nix profile add --impure --expr` s `callPackage` nad registry nixpkgs). Adresář `nix/`
+je v `.chezmoiignore`. Upgrade `--expr` instalace neumí — `nix profile remove wayrdp`
+a znovu recept. Derivace řeší tři věci, na které by holý build narazil:
+
+- **Makefile má natvrdo archovské cesty** k protokolům — přepisují se přes `makeFlags`
+  (`STAGING`, `WLR`).
+- **`LD_LIBRARY_PATH` řeší wrapper (`--unset`), ne shim ani `UnsetEnvironment=`.** Systém
+  má `libfreerdp3` 3.32.2 přímo v `/usr/lib/x86_64-linux-gnu`, nix 3.33.1. Naměřeno
+  `ldd` se session hodnotou: bez wrapperu se natáhnou systémové `libfreerdp3`,
+  `libfreerdp-server3` i `libwinpr3`. Wrapper pokryje terminál i službu najednou.
+  Na `PATH` přidává `openssl` — první start jím generuje self-signed certifikát.
+- **Patch `ExtSecurity = FALSE`** v `src/rdp.c`. wayrdp chce čisté TLS a hesla ověřuje
+  sám, NLA vypíná jen přes `FreeRDP_NlaSecurity`. FreeRDP 3.33 má ale v serverových
+  defaultech `ExtSecurity = TRUE` (`libfreerdp/core/settings.c`) a protokol vybírá
+  v pořadí RDSTLS → **HYBRID_EX** → HYBRID → TLS (`rdp_server_accept_nego`). Klient,
+  který HYBRID_EX nabídne — xfreerdp i mstsc ve výchozím stavu — tak skončí na NLA
+  a ta selže na `Could not find user in SAM database` (nixový OpenSSL navíc nemá MD4,
+  tedy ani NTLM). Bez patche projde jen klient s `/sec:tls`. Je to chyba upstreamu,
+  při bumpu commitu zkontrolovat, jestli ji neopravil (`--replace-fail` build shodí).
+
+#### Konfigurace a přístup
+
+`~/.config/wayrdp/wayrdp.conf` **nespravuje chezmoi** — obsahuje scrypt hash hesla a repo
+je veřejné. Generuje ho `just rdp-setup` (heslo dvakrát bez echa, do `wayrdp --hash-password`
+jde stdinem, ne argumentem). Username je `$USER`. Config se píše do dočasného souboru
+z `mktemp` (0600), ověří se `wayrdp --check` přes `WAYRDP_CONFIG` a teprve pak se přes `mv`
+nahradí — při chybě zůstane starý config a práva 0600 platí i tam, kde dřív byla volnější.
+
+**Cesta je natvrdo `~/.config`, ne `$XDG_CONFIG_HOME`.** wayrdp `XDG_CONFIG_HOME` sám
+respektuje, ale unit v `ConditionPathExists=` umí jen `%h`, takže s jiným XDG by recept
+zapsal jinam, než kam se dívá služba, a ta by se tiše přeskočila. Proto unit nastavuje
+`WAYRDP_CONFIG=%h/.config/wayrdp/wayrdp.conf` a justfile má stejnou cestu v `rdp_conf`.
+
+Přístup omezuje **ufw** a **bind mimo loopback je jen za zapnutým ufw** — wayrdp nemá NLA,
+lockout ani throttling, takže s vypnutým ufw by `bind = 0.0.0.0` otevřel port celé síti.
+Na tomhle stroji byl ufw v době zavedení vypnutý (`ENABLED=no` v `/etc/ufw/ufw.conf`),
+takže to není teoretická obava. Hlídá to `dot_local/bin/executable_wayrdp-guard`
+(nasazeno jako `~/.local/bin/wayrdp-guard`), který čte jen world-readable
+`/etc/ufw/ufw.conf` a `/etc/default/ufw`, takže sudo nepotřebuje:
+
+| kde | co |
+|-----|-----|
+| `ExecStartPre=` ve `wayrdp.service` | `wayrdp-guard config` — mimo loopback bez ufw služba nenaběhne |
+| `just rdp-setup` | zapíše `bind = 0.0.0.0` jen se zapnutým ufw, jinak `127.0.0.1` |
+| `just rdp-firewall` | bez zapnutého ufw skončí; jinak přidá pravidla (3390 z `192.168.88.0/24` a na `wg0`) a přepne bind na `0.0.0.0` |
+| `just rdp-firewall-off` | rollback — bind zpátky na `127.0.0.1`, pak smaže pravidla |
+| `just rdp-check` | `wayrdp --check` + `wayrdp-guard config` |
+
+ufw **samo nezapíná nic** — `sudo ufw enable` může odříznout SSH a jiné služby, je to ruční
+krok. Pravidla jsou stav stroje a chtějí sudo, stejně jako `enable-keyring-integration`.
+Do internetu nevystavovat ani tak. Justfile volá guard ze zdroje (`rdp_guard`), ne
+z `~/.local/bin`, aby fungoval i před `just apply` a z worktree. Guard hlídá jen stav
+při startu — když se ufw vypne za běhu, služba běží dál až do restartu.
+
+Unit má `ConditionPathExists=` na binárku i config, takže bez `install-wayrdp`
+a `rdp-setup` se tiše přeskočí a po `just bootstrap` nepadá ve smyčce.
+
+#### Omezení a pasti
+
+- **Kurzor se nepřenáší.** Capture jde s `options = 0` a pointer update wayrdp neposílá.
+  Klient kreslí vlastní šipku, která se nemění na textový kurzor apod.
+- Jen první `wl_output` v nativním rozlišení (5120×1440), jeden klient naráz, bez schránky,
+  klient musí umět RemoteFX.
+- **Keymapa virtuální klávesnice je v unitu** (`XKB_DEFAULT_LAYOUT=us,cz`,
+  `XKB_DEFAULT_OPTIONS=grp:win_space_toggle`) **a v proměnné `rdp_xkb` v `justfile`**
+  (pro `rdp-setup` a `rdp-check`), obojí musí sedět na `kb_layout`/`kb_options`
+  v `hyprland.lua`. Bez nich wayrdp hledá `/etc/X11/xorg.conf.d/00-keyboard.conf`, který tu
+  není, a spadne na `us`. mstsc posílá Win kombinace (a tedy i `Win+Space`) jen ve
+  fullscreenu.
+- Kdyby se zapnulo `ecosystem:enforce_permissions`, potřebuje wayrdp `hl.permission`
+  pro screencopy (binárka je `/nix/store/…-wayrdp-*/bin/.wayrdp-wrapped`).
+- `wayrdp-probe` injektuje skutečný vstup (pohyb myši, Shift; s `--type`/`--binding` i text
+  a `Super+W`) — jen s vědomím, co má fokus.
+
+#### Kontrola
+
+```bash
+just rdp-check                       # kompozitor + config, neotevírá port
+ss -ltnp | grep 3390                 # musí být .wayrdp-wrapped
+just rdp-log                         # "login accepted/refused", "connected, serving 5120x1440"
+```
+
+Loopback test bez okna na ploše (klient ve Xvfb, testovací config přes `WAYRDP_CONFIG`
+s jiným portem a `bind = 127.0.0.1`):
+
+```bash
+xvfb-run -a -s "-screen 0 5120x1440x24" \
+  xfreerdp /v:127.0.0.1:3399 /u:test /p:… /cert:ignore /size:5120x1440
+```
+
+Klient spouštět s `env -u LD_LIBRARY_PATH -u WAYLAND_DISPLAY` — jinak si nixový xfreerdp
+natáhne systémové knihovny, resp. se místo do Xvfb pokusí o Wayland.
+
 ### Apostrophe (markdown editor)
 
 Systémový (debianí) Apostrophe 3.4-2, výchozí aplikace pro `text/markdown`. Bez shimu
@@ -1221,3 +1350,5 @@ ji spustit z terminálu a číst traceback, ne ladit GL.
 ### Input layout
 
 Klávesnice `us,cz`, přepínání `Win+Space` (`kb_options = "grp:win_space_toggle"`).
+Na stejné hodnoty je nastavená keymapa virtuální klávesnice v `wayrdp.service` a v `rdp_xkb`
+v `justfile` — při změně layoutu se přepisují všechna tři místa.

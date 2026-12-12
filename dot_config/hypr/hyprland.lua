@@ -512,26 +512,39 @@ hl.bind(mainMod .. " + SHIFT + Tab", hl.dsp.window.swap({ prev = true }))
 -- `hl.workspace_rule` zavolané za běhu: přepne i existující workspace a přebije
 -- statické pravidlo z configu výš, ověřeno geometrií.
 --
--- - Předchozí runtime pravidlo se vypne (`set_enabled(false)`), takže se
---   pravidla při mačkání nehromadí.
--- - `ws.tiled_layout` se aktualizuje se zpožděním, proto se aktuální layout
---   bere z vlastního záznamu a ne z workspace, jinak by dva rychlé stisky
---   skončily na stejném layoutu.
--- - `just reload` zahodí Lua stav i runtime pravidla, workspace se vrátí
---   k výchozímu layoutu z configu.
+-- - **Pravidla se stejným selektorem jsou jedno sloučené pravidlo.** Další
+--   volání ho jen doplní (u `special:quake` zůstane `on_created_empty`), takže
+--   se nic nehromadí. Naopak `set_enabled(false)` na vráceném handlu vypne
+--   celé sloučené pravidlo, u `"4"` nebo `special:quake` tedy i to z configu
+--   výš. Proto se tu nevypíná nic. Naměřeno přes `hyprctl repl`.
+-- - Selektor je `name:N`, ne `N`. Je to jiný řetězec než u pravidel výš,
+--   takže se runtime layout do statického pravidla nevmíchá.
+-- - `ws.tiled_layout` se aktualizuje se zpožděním (pod půl sekundy). Proto se
+--   vlastnímu záznamu věří, dokud ho workspace potvrzuje nebo je čerstvý.
+--   Jinak vyhrává `tiled_layout`, aby se záznam nemohl trvale rozejít.
+-- - `just reload` runtime pravidla zahodí a existující workspace se vrátí
+--   k výchozímu layoutu z configu, naměřeno geometrií.
 -- - Ikona ve waybaru je statická podle jména workspace a přepnutí neukáže,
---   proto notifikace. `notify-send` je z /usr/bin.
+--   proto notifikace. `notify-send` je z /usr/bin. ID poslední notifikace
+--   je v `$XDG_RUNTIME_DIR`, takže ji další stisk nahradí místo přidání.
 -- - Pod `lua:thirds` nefunguje resize, `Super+J` (togglesplit) má smysl
 --   jen pod dwindle.
 local layoutCycle = { "lua:thirds", "dwindle", "master", "scrolling" }
-local layoutOverride = {}   -- jméno workspace → { rule = HL.WorkspaceRule, layout = string }
+local layoutOverride = {}   -- jméno workspace → { layout = string, at = os.time() }
+
+local function shellQuote(s)
+    return "'" .. (s:gsub("'", "'\\''")) .. "'"
+end
 
 local function cycleLayout(step)
     local ws = hl.get_active_special_workspace() or hl.get_active_workspace()
     if not ws then return end
 
     local prev = layoutOverride[ws.name]
-    local current = prev and prev.layout or ws.tiled_layout
+    local current = ws.tiled_layout
+    if prev and (prev.layout == current or os.time() - prev.at <= 2) then
+        current = prev.layout
+    end
     local idx = 0
     for i, l in ipairs(layoutCycle) do
         if l == current then idx = i break end
@@ -544,13 +557,14 @@ local function cycleLayout(step)
         nextLayout = layoutCycle[((idx - 1 + step) % #layoutCycle) + 1]
     end
 
-    if prev then prev.rule:set_enabled(false) end
     local selector = ws.special and ws.name or ("name:" .. ws.name)
-    layoutOverride[ws.name] = {
-        rule   = hl.workspace_rule({ workspace = selector, layout = nextLayout }),
-        layout = nextLayout,
-    }
-    hl.exec_cmd("notify-send -a Hyprland -t 1500 'Layout' '" .. ws.name .. ": " .. nextLayout .. "'")
+    hl.workspace_rule({ workspace = selector, layout = nextLayout })
+    layoutOverride[ws.name] = { layout = nextLayout, at = os.time() }
+
+    hl.exec_cmd('f="$XDG_RUNTIME_DIR/hypr-layout-notify"; id=$(cat "$f" 2>/dev/null); '
+        .. 'notify-send -p -r "${id:-0}" -a Hyprland -t 1500 Layout '
+        .. shellQuote(ws.name .. ": " .. nextLayout)
+        .. ' > "$f.tmp" && mv "$f.tmp" "$f"')
 end
 
 hl.bind(mainMod .. " + G",         function() cycleLayout(1) end)

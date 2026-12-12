@@ -178,8 +178,17 @@ stálo opak, protože se hledalo na špatných místech:
   i existující workspace** a přebije statické pravidlo z configu. Ověřeno geometrií
   přes `hyprctl repl`: ws 2 z `lua:thirds` (2×2531) na `master` (2785 + 2277), ws 4
   z `scrolling` na `master` i přes pravidlo `"4"` v configu.
-- Funkce vrací `HL.WorkspaceRule` a `rule:set_enabled(false)` přepnutí vrátí. Bez toho
-  by se pravidla při opakovaném přepínání hromadila.
+- **Pravidla se stejným selektorem jsou jedno sloučené pravidlo.** Další
+  `hl.workspace_rule` se stejným řetězcem `workspace` ho jen doplní — ostatní pole
+  zůstanou (`special:quake` si po přidání `layout` drží `onCreatedEmpty`, v `hyprctl
+  workspacerules` je pořád jediný záznam). Nic se tedy nehromadí.
+- **`set_enabled(false)` je past.** Vrácený `HL.WorkspaceRule` je handle na celé sloučené
+  pravidlo, takže ho vypne i se vším, co do něj přispělo — včetně statického pravidla
+  z configu. Naměřeno: runtime `"4"` → master, `"4"` → dwindle, vypnutí druhého handlu →
+  `is_enabled()` prvního vrátí `false` a ws 4 spadne až na globální `lua:thirds`, protože
+  zmizelo i `scrolling` z configu. U `special:quake` by stejně zmizelo `on_created_empty`.
+  Runtime pravidla proto používají selektor `name:N` (jiný řetězec než `N` v configu)
+  a nevypínají se.
 - **`HL.Workspace.tiled_layout` je líné** — hned po přidání pravidla vrací ještě starý
   layout, nový se objeví až po přepočtu. Ve stejném volání se na něj nedá spolehnout.
   Totéž pole je v `hyprctl workspaces -j` / `activeworkspace -j` jako `tiledLayout`.
@@ -187,9 +196,10 @@ stálo opak, protože se hledalo na špatných místech:
 
 Používá se to na `Super+G` / `Super+Shift+G` (funkce `cycleLayout` v `hyprland.lua`, cyklus
 `lua:thirds` → `dwindle` → `master` → `scrolling`). Je to první bind v configu, který místo
-dispatcheru dostává Lua funkci. Runtime pravidla žijí jen v Lua stavu, takže **`just reload`
-je zahodí** a workspace se vrátí k výchozímu layoutu z configu. Trvalá změna = editace
-workspace rules v `hyprland.lua`, dočasná = `Super+G`.
+dispatcheru dostává Lua funkci. **`just reload` runtime pravidla zahodí a existující
+workspace přehodnotí** — naměřeno geometrií: ws 2 přepnutý na master se vrátil na
+`lua:thirds` (2×2531), ws 4 na `scrolling`. Trvalá změna = editace workspace rules
+v `hyprland.lua`, dočasná = `Super+G`.
 
 **Správa oken z klávesnice je v `hyprland.lua` hned za focus bindy.** `Super+Shift+šipky`
 přesun, `Super+Tab`/`+Shift` swap next/prev, `Super+Ctrl+šipky` resize, `Super+F`/`+Shift`

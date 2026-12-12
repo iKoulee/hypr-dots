@@ -248,10 +248,10 @@ hl.animation({ leaf = "zoomFactor",    enabled = true,  speed = 7,    bezier = "
 hl.animation({ leaf = "specialWorkspaceIn",  enabled = true, speed = 4,    bezier = "easeOutQuint", style = "slidevert top" })
 hl.animation({ leaf = "specialWorkspaceOut", enabled = true, speed = 1.94, bezier = "linear",       style = "slidevert bottom" })
 
--- Layout per workspace. Přepnout layout za běhu nejde — `hl.layout` má jediný
--- člen (`register`) a `hyprctl keyword` i `hyprctl layouts` s Lua configem vrací
--- `unknown request`, viz CLAUDE.md. Tohle je jediná podepřená cesta k víc než
--- jednomu layoutu: HL.WorkspaceRuleSpec má pole `layout` a `layout_opts`.
+-- Výchozí layout per workspace přes pole `layout` a `layout_opts`
+-- v HL.WorkspaceRuleSpec. Za běhu ho přebíjí Super+G (`cycleLayout` u bindů
+-- správy oken), který přidá stejné pravidlo znovu, jen za běhu. Přepnutí platí
+-- do `just reload`.
 --
 -- general.layout výš zůstává default (lua:thirds), tady jsou jen odchylky —
 -- workspace 1–3 a 6–10 tedy jedou po třetinách. Ladit by šlo přes `layout_opts`
@@ -506,6 +506,55 @@ hl.bind(mainMod .. " + SHIFT + down",  hl.dsp.window.move({ direction = "down" }
 -- Prohození s dalším/předchozím oknem, bez ohledu na směr.
 hl.bind(mainMod .. " + Tab",         hl.dsp.window.swap({ next = true }))
 hl.bind(mainMod .. " + SHIFT + Tab", hl.dsp.window.swap({ prev = true }))
+
+-- Přepnutí layoutu aktivního workspace (Super+G dál, Super+Shift+G zpět).
+-- `hl.dsp.layout` to není, ten jen posílá layoutmsg. Cesta vede přes
+-- `hl.workspace_rule` zavolané za běhu: přepne i existující workspace a přebije
+-- statické pravidlo z configu výš, ověřeno geometrií.
+--
+-- - Předchozí runtime pravidlo se vypne (`set_enabled(false)`), takže se
+--   pravidla při mačkání nehromadí.
+-- - `ws.tiled_layout` se aktualizuje se zpožděním, proto se aktuální layout
+--   bere z vlastního záznamu a ne z workspace, jinak by dva rychlé stisky
+--   skončily na stejném layoutu.
+-- - `just reload` zahodí Lua stav i runtime pravidla, workspace se vrátí
+--   k výchozímu layoutu z configu.
+-- - Ikona ve waybaru je statická podle jména workspace a přepnutí neukáže,
+--   proto notifikace. `notify-send` je z /usr/bin.
+-- - Pod `lua:thirds` nefunguje resize, `Super+J` (togglesplit) má smysl
+--   jen pod dwindle.
+local layoutCycle = { "lua:thirds", "dwindle", "master", "scrolling" }
+local layoutOverride = {}   -- jméno workspace → { rule = HL.WorkspaceRule, layout = string }
+
+local function cycleLayout(step)
+    local ws = hl.get_active_special_workspace() or hl.get_active_workspace()
+    if not ws then return end
+
+    local prev = layoutOverride[ws.name]
+    local current = prev and prev.layout or ws.tiled_layout
+    local idx = 0
+    for i, l in ipairs(layoutCycle) do
+        if l == current then idx = i break end
+    end
+
+    local nextLayout
+    if idx == 0 then
+        nextLayout = layoutCycle[step > 0 and 1 or #layoutCycle]
+    else
+        nextLayout = layoutCycle[((idx - 1 + step) % #layoutCycle) + 1]
+    end
+
+    if prev then prev.rule:set_enabled(false) end
+    local selector = ws.special and ws.name or ("name:" .. ws.name)
+    layoutOverride[ws.name] = {
+        rule   = hl.workspace_rule({ workspace = selector, layout = nextLayout }),
+        layout = nextLayout,
+    }
+    hl.exec_cmd("notify-send -a Hyprland -t 1500 'Layout' '" .. ws.name .. ": " .. nextLayout .. "'")
+end
+
+hl.bind(mainMod .. " + G",         function() cycleLayout(1) end)
+hl.bind(mainMod .. " + SHIFT + G", function() cycleLayout(-1) end)
 
 -- Změna velikosti. `relative = true` znamená delta v pixelech, ne cílový rozměr.
 -- repeating = držení klávesy krok opakuje.

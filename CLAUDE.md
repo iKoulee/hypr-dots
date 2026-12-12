@@ -166,24 +166,35 @@ Dostupná jména: `dwindle`, `master`, `monocle`, `scrolling` (třídy `Layout::
 v binárce) plus `lua:<jméno>`. `hyprctl layouts` je nepoužije — s Lua configem vrací
 `unknown request`.
 
-**Za běhu se layout přepnout nedá, a je to potvrzené z několika stran:**
+**Za běhu se layout přepnout dá, přes `hl.workspace_rule` zavolané z bindu.** Dlouho tu
+stálo opak, protože se hledalo na špatných místech:
 
-- `hl.layout` má jediný člen. Ověřeno na živém kompozitoru:
-  `hyprctl repl 'local t={} for k in pairs(hl.layout) do t[#t+1]=k end return table.concat(t,",")'`
-  → `register`.
-- `hyprctl keyword` i `hyprctl layouts` vrací `unknown request` (s Lua configem obojí zmizelo).
+- `hl.layout` má jediný člen (`register`), `hyprctl keyword` i `hyprctl layouts` vrací
+  `unknown request`. To platí dál.
 - **`hl.dsp.layout("…")` není přepínač layoutu**, ale `layoutmsg` do toho aktivního —
   protějšek volitelného `layout_msg(ctx, msg)` v provideru. Proto je `Super+J`
   (`hl.dsp.layout("togglesplit")`) pod `lua:thirds` tichý no-op: provider `layout_msg` nemá.
-- Jediná neprozkoumaná cesta je `hyprctl eval` / `hyprctl repl` (v binárce
-  `eval is only supported with the lua config manager`) volající `hl.config` za běhu.
-  Netestováno; `hyprctl repl` je mimochodem výborný read-only nástroj na zkoumání `hl.*`.
+- **Runtime `hl.workspace_rule({ workspace = "name:4", layout = "master" })` přepne
+  i existující workspace** a přebije statické pravidlo z configu. Ověřeno geometrií
+  přes `hyprctl repl`: ws 2 z `lua:thirds` (2×2531) na `master` (2785 + 2277), ws 4
+  z `scrolling` na `master` i přes pravidlo `"4"` v configu.
+- Funkce vrací `HL.WorkspaceRule` a `rule:set_enabled(false)` přepnutí vrátí. Bez toho
+  by se pravidla při opakovaném přepínání hromadila.
+- **`HL.Workspace.tiled_layout` je líné** — hned po přidání pravidla vrací ještě starý
+  layout, nový se objeví až po přepočtu. Ve stejném volání se na něj nedá spolehnout.
+  Totéž pole je v `hyprctl workspaces -j` / `activeworkspace -j` jako `tiledLayout`.
+- `hyprctl repl` je mimochodem výborný nástroj na zkoumání `hl.*` za běhu.
 
-Změna layoutu tedy = editace `hyprland.lua` a `just reload`.
+Používá se to na `Super+G` / `Super+Shift+G` (funkce `cycleLayout` v `hyprland.lua`, cyklus
+`lua:thirds` → `dwindle` → `master` → `scrolling`). Je to první bind v configu, který místo
+dispatcheru dostává Lua funkci. Runtime pravidla žijí jen v Lua stavu, takže **`just reload`
+je zahodí** a workspace se vrátí k výchozímu layoutu z configu. Trvalá změna = editace
+workspace rules v `hyprland.lua`, dočasná = `Super+G`.
 
 **Správa oken z klávesnice je v `hyprland.lua` hned za focus bindy.** `Super+Shift+šipky`
 přesun, `Super+Tab`/`+Shift` swap next/prev, `Super+Ctrl+šipky` resize, `Super+F`/`+Shift`
-fullscreen/maximized, `Super+Shift+P`/`+C` pin/center. Naměřené chování:
+fullscreen/maximized, `Super+Shift+P`/`+C` pin/center, `Super+G`/`+Shift` další/předchozí
+layout aktivního workspace (viz výš). Naměřené chování:
 
 - **Přesun a swap pod `lua:thirds` fungují bez zásahu do provideru** —
   `Config::Lua::Layouts::CLuaTiledAlgorithm` má `moveTargetInDirection` i `swapTargets`,
@@ -303,6 +314,11 @@ dnd/tray/cpu/memory/network/language/pulseaudio/hud + napájení (vpravo). Vyža
 Všechny tři jsou v BMP, takže se píšou jednoduchým `\uXXXX` bez surrogate páru (na rozdíl
 od `network.format-ethernet` níž). Mapování žije **na dvou místech naráz**: workspace
 rules v `hyprland.lua` a tenhle blok. Změna layoutu bez změny ikony je tichý rozchod.
+
+**Ikona ukazuje výchozí layout z configu, ne aktuální.** Po přepnutí přes `Super+G`
+zůstane původní — klíč je jméno workspace, ne jeho stav, a `hyprland/workspaces` layout
+nečte. Přepnutí proto hlásí mako notifikace. Kdyby to mělo být živé, šlo by to jen
+vlastním modulem nad `tiledLayout` z `hyprctl workspaces -j`.
 
 **Klíč `active` tady být nesmí.** Pořadí hledání ikony ve waybaru 0.15.0 je
 `urgent` → `active` → `special` → **jméno workspace** → `visible` → `empty` → `persistent`

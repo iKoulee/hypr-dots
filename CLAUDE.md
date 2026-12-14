@@ -155,7 +155,7 @@ nahoře → vpravo → dole → vlevo, poslední okno bere celý zbytek. Je jen 
 | bind | layoutmsg | co dělá |
 |---|---|---|
 | `Super+Return` | `promote` | aktivní okno do hlavního pole, dosavadní hlavní na vrchol bufferu, zbytek beze změny; na hlavním okně ho prohodí s vrcholem bufferu |
-| `Super+O` | `mirror` | hlavní pole vlevo/vpravo, per workspace (klíč `workspace.id`), spirála se zrcadlí |
+| `Super+O` | `mirror` | hlavní pole vlevo/vpravo, per workspace (klíč `workspace.id`), spirála se zrcadlí; vyprázdněný workspace začne zase vlevo |
 
 Naměřeno na 6 oknech: hlavní `[22,70] 3378×1348`, buffer `1684×667` nahoře, pak `838×667`
 vpravo, `832×329` dole, `409×324` vlevo a zbytek; po `mirror` hlavní `[1720,70]`.
@@ -167,11 +167,21 @@ vpravo, `832×329` dole, `409×324` vlevo a zbytek; po `mirror` hlavní `[1720,7
   vrátí `lua layout lua:<jméno> rejected layoutmsg`.
 - **Pořadí slotů drží provider sám** (`order`), protože `promote` přeskládává okna mimo
   Hyprland. `Super+Tab` a `Super+Shift+šipky` ale mění pořadí `ctx.targets`, takže
-  se při stejné množině oken změna proti minulému přepočtu přenese jako substituce
-  prvků (`seen[i] → H[i]`): prohození dvou oken v Hyprlandu prohodí ta samá dvě okna
-  i v `order`. Ověřeno: move right na slotu 5 ho prohodí se slotem 6 podle geometrie.
-- **`Super+Tab` jde podle vnitřního pořadí Hyprlandu** (pořadí otevření), ne podle slotů
-  na obrazovce, takže po `promote` „další" nemusí být vizuální soused.
+  když se proti minulému přepočtu liší **přesně prohozením dvou oken**, prohodí se ta
+  samá dvě okna i v `order`. `Super+Shift+šipky` je v Hyprlandu vždycky takové
+  prohození, i mezi nesousedními sloty (naměřeno na 4 oknech, vektor zalogovaný
+  z `recalculate`); soused se ale volí podle vnitřního vektoru, ne podle geometrie.
+  Jiné změny pořadí se ignorují — po `Super+G` dokola přidává nová instance algoritmu
+  okna po jednom, a dřívější obecná substituce i mazání chybějících oken tím `promote`
+  ztrácely (naměřeno). Z `order` se proto nemažou dlaždicová okna workspace, která
+  v `ctx.targets` jen chybí. Plovoucí, přesunutá a zavřená okna se mažou — okno po
+  `Super+V` tam a zpátky jde na konec bufferu jako nové, ne zpátky do svého slotu.
+- **Klíč okna je `stable_id`, ne `address`.** Adresa se po zavření recykluje — nové
+  okno dostalo adresu právě zavřeného a zdědilo jeho slot i stranu hlavního pole.
+  `stable_id` je rostoucí čítač.
+- **`Super+Tab` jde podle vnitřního pořadí Hyprlandu**, ne podle slotů na obrazovce —
+  na začátku je to pořadí otevření, mění ho swap a move. Po `promote` tak „další"
+  nemusí být vizuální soused.
 - Pod jiným layoutem je `promote`/`mirror` neznámý layoutmsg — dispatcher vrátí chybu
   (`Unknown dwindle layoutmsg: mirror`) a nic se nestane.
 - `promote` míří na `hl.get_active_window()`; po `mirror` se pod kurzorem ocitne jiné okno

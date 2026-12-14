@@ -172,16 +172,22 @@ pcall(hl.layout.register, "thirds", {
 --
 -- Pořadí: `promote` přeskládá okna mimo Hyprland, takže provider drží vlastní
 -- `order`. Super+Tab a Super+Shift+šipky ale přehazují pořadí v Hyprlandu
--- (swapTargets/moveTargetInDirection nad ctx.targets). Proto se při stejné
--- množině oken změna ctx.targets proti minulému přepočtu přenese do `order` jako
--- substituce prvků (seen[i] → H[i]) — prohození dvou oken v Hyprlandu prohodí
--- stejná dvě okna i tady, ať jsou zrovna kdekoli.
+-- (swapTargets/moveTargetInDirection nad ctx.targets). Když se ctx.targets proti
+-- minulému přepočtu liší přesně prohozením dvou oken, prohodí se ta samá dvě okna
+-- i v `order`, ať jsou zrovna kdekoli. Jiné změny pořadí se ignorují — po Super+G
+-- tam a zpátky přidává nová instance algoritmu okna po jednom a v libovolném
+-- pořadí, a to nesmí přepsat výsledek promote (naměřeno: promote se ztratil).
+--
+-- Ze stejného důvodu se z `order` nemažou dlaždicová okna tohoto workspace,
+-- která v ctx.targets jen chybí (rozpracované přidávání po přepnutí layoutu).
+-- Plovoucí, přesunutá jinam a zavřená okna se mažou a po návratu jdou na konec. Když z workspace zmizí všechna jeho okna, zapomene se i strana
+-- hlavního pole — znovu vytvořený workspace se stejným id začne vlevo.
 do
     local MAIN_RATIO = 2 / 3
     local SPIRAL = { "top", "right", "bottom", "left" }
 
     local mirrored = {}   -- workspace id → true, když je hlavní pole vpravo
-    local order    = {}   -- workspace id → { adresa okna, … } v pořadí slotů
+    local order    = {}   -- workspace id → { stable_id okna, … } v pořadí slotů
     local seen     = {}   -- workspace id → pořadí ctx.targets při minulém přepočtu
 
     -- Odřízne z boxu polovinu na dané straně; vrátí (odříznuté, zbytek).
@@ -218,13 +224,30 @@ do
         return boxes
     end
 
-    local function key(t)
-        return t.window and t.window.address or ("idx:" .. t.index)
+    -- Workspace a klíče oken; nil, když některý target okno nemá — pak se
+    -- rozmístí bez stavu, aby se nesdílel stav pod náhradním klíčem.
+    -- Klíč je `stable_id`, ne `address`: adresa se po zavření okna recykluje
+    -- (naměřeno — nové okno dostalo adresu právě zavřeného a zdědilo jeho slot).
+    local function identify(ctx)
+        local ws, H = nil, {}
+        for i, t in ipairs(ctx.targets) do
+            local w = t.window
+            if not (w and w.stable_id and w.workspace) then return nil end
+            ws = ws or w.workspace.id
+            H[i] = w.stable_id
+        end
+        return ws, H
     end
 
-    local function wsId(ctx)
-        local w = ctx.targets[1] and ctx.targets[1].window
-        return w and w.workspace and w.workspace.id or 0
+    -- Okna z `order`, která jsou teď v ctx.targets (podle `seen`), v pořadí slotů.
+    local function present(ws)
+        local inSeen = {}
+        for _, k in ipairs(seen[ws] or {}) do inSeen[k] = true end
+        local res = {}
+        for _, k in ipairs(order[ws] or {}) do
+            if inSeen[k] then res[#res + 1] = k end
+        end
+        return res
     end
 
     -- Sladí vlastní pořadí s ctx.targets (viz komentář nahoře).
@@ -233,33 +256,43 @@ do
         local inH = {}
         for _, k in ipairs(H) do inH[k] = true end
 
-        local sameSet = prev ~= nil and #prev == #H
-        if sameSet then
-            for _, k in ipairs(prev) do
-                if not inH[k] then sameSet = false break end
+        -- Swap v Hyprlandu: H se od prev liší přesně prohozením dvou prvků.
+        if prev and #prev == #H then
+            local d = {}
+            for i = 1, #H do
+                if prev[i] ~= H[i] then d[#d + 1] = i end
             end
-        end
-
-        local result = {}
-        if sameSet then
-            local subst = {}
-            for i, k in ipairs(prev) do subst[k] = H[i] end
-            for i, k in ipairs(ord) do result[i] = subst[k] or k end
-        else
-            local used = {}
-            for _, k in ipairs(ord) do
-                if inH[k] and not used[k] then
-                    result[#result + 1] = k
-                    used[k] = true
+            if #d == 2 and prev[d[1]] == H[d[2]] and prev[d[2]] == H[d[1]] then
+                local x, y = H[d[1]], H[d[2]]
+                for i, k in ipairs(ord) do
+                    if k == x then ord[i] = y elseif k == y then ord[i] = x end
                 end
             end
-            for _, k in ipairs(H) do
-                if not used[k] then result[#result + 1] = k end
-            end
         end
 
-        order[ws], seen[ws] = result, H
-        return result
+        -- Okna, která na tomhle workspace pořád jsou. Slot si drží jen dlaždicová
+        -- (chybí v ctx.targets jen kvůli přepnutí layoutu); plovoucí nebo
+        -- přesunuté jinam ho ztratí a po návratu jdou na konec jako nová.
+        local here = {}
+        for _, w in ipairs(hl.get_windows() or {}) do
+            if w.workspace and w.workspace.id == ws then here[w.stable_id] = w end
+        end
+
+        local kept, used, survived = {}, {}, #ord == 0
+        for _, k in ipairs(ord) do
+            local w = here[k]
+            if inH[k] or w then survived = true end
+            if (inH[k] or (w and not w.floating)) and not used[k] then
+                kept[#kept + 1], used[k] = k, true
+            end
+        end
+        if not survived then mirrored[ws] = nil end   -- workspace se vyprázdnil
+        for _, k in ipairs(H) do
+            if not used[k] then kept[#kept + 1], used[k] = k, true end
+        end
+
+        order[ws], seen[ws] = kept, H
+        return present(ws)
     end
 
     pcall(hl.layout.register, "twothirds", {
@@ -267,17 +300,17 @@ do
             local n = #ctx.targets
             if n == 0 then return end
 
-            local ws = wsId(ctx)
-            local byKey, H = {}, {}
-            for i, t in ipairs(ctx.targets) do
-                H[i] = key(t)
-                byKey[H[i]] = t
-            end
-            local ord = reconcile(ws, H)
-
             local a = ctx.area
             local boxes = slots(a, n)
-            for i, k in ipairs(ord) do
+            local ws, H = identify(ctx)
+            if not ws then
+                for i, t in ipairs(ctx.targets) do t:place(boxes[i]) end
+                return
+            end
+
+            local byKey = {}
+            for i, t in ipairs(ctx.targets) do byKey[H[i]] = t end
+            for i, k in ipairs(reconcile(ws, H)) do
                 local b = boxes[i]
                 if mirrored[ws] then
                     b.x = 2 * a.x + a.w - b.x - b.w
@@ -287,27 +320,33 @@ do
         end,
 
         layout_msg = function(ctx, msg)
-            if #ctx.targets == 0 then return true end
-            local ws = wsId(ctx)
+            local ws = identify(ctx)
+            if not ws then return msg == "mirror" or msg == "promote" end
 
             if msg == "mirror" then
                 mirrored[ws] = not mirrored[ws] or nil
                 return true
             elseif msg == "promote" then
-                local ord = order[ws]
+                local cur = present(ws)
                 local active = hl.get_active_window()
-                if not ord or #ord < 2 or not active then return true end
+                if #cur < 2 or not active then return true end
                 local k
-                for i, addr in ipairs(ord) do
-                    if addr == active.address then k = i break end
+                for i, id in ipairs(cur) do
+                    if id == active.stable_id then k = i break end
                 end
                 if not k then return true end   -- plovoucí nebo cizí okno
                 if k == 1 then
-                    ord[1], ord[2] = ord[2], ord[1]
+                    cur[1], cur[2] = cur[2], cur[1]
                 else
-                    local w = table.remove(ord, k)
-                    table.insert(ord, 1, w)
+                    table.insert(cur, 1, table.remove(cur, k))
                 end
+                -- Okna, která v layoutu teď nejsou, si drží pořadí za aktivními.
+                local inCur = {}
+                for _, addr in ipairs(cur) do inCur[addr] = true end
+                for _, addr in ipairs(order[ws]) do
+                    if not inCur[addr] then cur[#cur + 1] = addr end
+                end
+                order[ws] = cur
                 return true
             end
             return false
@@ -674,7 +713,7 @@ hl.bind(mainMod .. " + SHIFT + Tab", hl.dsp.window.swap({ prev = true }))
 -- layoutmsg do provideru, ne přes Lua funkci — stav musí zůstat v jeho closure.
 -- Pod jiným layoutem je to neznámý layoutmsg: dispatcher vrátí chybu
 -- (`Unknown dwindle layoutmsg`, `… rejected layoutmsg`) a nic se nestane.
--- Super+Tab výš se řídí vnitřním pořadím Hyprlandu (pořadí otevření), ne sloty
+-- Super+Tab výš se řídí vnitřním pořadím Hyprlandu (na začátku pořadí otevření, mění ho swap a move), ne sloty
 -- na obrazovce, takže po promote „další" nemusí být soused.
 hl.bind(mainMod .. " + Return", hl.dsp.layout("promote"))   -- aktivní okno do hlavního pole
 hl.bind(mainMod .. " + O",      hl.dsp.layout("mirror"))    -- hlavní pole vlevo/vpravo

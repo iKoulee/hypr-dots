@@ -132,8 +132,9 @@ Pro doplňování v editoru nasměruj lua-language-server na adresář `stubs/`.
 **Vlastní layout jde napsat v Lua**, plugin není potřeba — `hl.layout.register(jméno, provider)`,
 provider má `recalculate(ctx)` a volitelně `layout_msg(ctx, msg)`. `ctx:column(i, n)` vrátí
 i-tý z n stejně širokých sloupců, `ctx:row`, `ctx:grid_cell` analogicky; `target:place(box)`
-okno umístí a gapy si Hyprland dopočítá sám nad vráceným boxem. Vlastní layout `thirds`
-(sloupce po třetinách) je v `dot_config/hypr/hyprland.lua`. Dvě pasti:
+okno umístí a gapy si Hyprland dopočítá sám nad vráceným boxem; bere i čerstvou tabulku
+`{ x, y, w, h }`, box z `ctx:*` netřeba. Vlastní layouty `thirds` (sloupce po třetinách)
+a `twothirds` (viz níž) jsou v `dot_config/hypr/hyprland.lua`. Dvě pasti:
 
 - **Registrované jméno dostane prefix `lua:`** — `general.layout` musí být `"lua:thirds"`.
   Na neznámé jméno Hyprland tiše spadne na dwindle, bez hlášky v logu; poznáš to jen podle
@@ -141,7 +142,50 @@ okno umístí a gapy si Hyprland dopočítá sám nad vráceným boxem. Vlastní
 - **Druhá registrace stejného jména hodí chybu a utne vyhodnocení zbytku configu.** Proto je
   volání obalené `pcall`, aby reload prošel. Důsledek: tělo `recalculate` se za běhu už
   nepřepíše — změny se projeví až po restartu Hyprlandu. Iterovat se dá registrací pod
-  jiným jménem přes `hyprctl dispatch`.
+  jiným jménem přes `hyprctl repl` (každá iterace nové jméno) a runtime
+  `hl.workspace_rule({ workspace = "name:8", layout = "lua:<jméno>" })` na volném workspace.
+  **Kód pro `hyprctl repl` nesmí začínat komentářem** — `--` na začátku argumentu hyprctl
+  vezme jako přepínač a vypíše jen nápovědu. Stačí předsadit řádek `local _z = 0`.
+
+**`twothirds`: hlavní pole 2/3 + spirálový buffer.** Jedno okno přes 2/3 šířky, ve zbylé
+třetině zlatá spirála — každé další okno dostane polovinu zbytku, směr řezu rotuje
+nahoře → vpravo → dole → vlevo, poslední okno bere celý zbytek. Je jen v cyklu `Super+G`,
+žádný workspace ho nemá jako výchozí. Ovládá se přes `layout_msg`:
+
+| bind | layoutmsg | co dělá |
+|---|---|---|
+| `Super+Return` | `promote` | aktivní okno do hlavního pole, dosavadní hlavní na vrchol bufferu, zbytek beze změny; na hlavním okně ho prohodí s vrcholem bufferu |
+| `Super+O` | `mirror` | hlavní pole vlevo/vpravo, per workspace (klíč `workspace.id`), spirála se zrcadlí; vyprázdněný workspace začne zase vlevo |
+
+Naměřeno na 6 oknech: hlavní `[22,70] 3378×1348`, buffer `1684×667` nahoře, pak `838×667`
+vpravo, `832×329` dole, `409×324` vlevo a zbytek; po `mirror` hlavní `[1720,70]`.
+
+- **Stav musí žít v closure provideru a měnit se jen přes `layout_msg`.** Kvůli `pcall`
+  výš běží po `just reload` dál původní provider s původní closure, zatímco bindy jsou
+  z nového Lua stavu — tabulka sdílená s bind funkcí by se po prvním reloadu rozpojila.
+  Po `layout_msg`, který vrátí `true`, Hyprland přepočítá sám. `false` → dispatcher
+  vrátí `lua layout lua:<jméno> rejected layoutmsg`.
+- **Pořadí slotů drží provider sám** (`order`), protože `promote` přeskládává okna mimo
+  Hyprland. `Super+Tab` a `Super+Shift+šipky` ale mění pořadí `ctx.targets`, takže
+  když se proti minulému přepočtu liší **přesně prohozením dvou oken**, prohodí se ta
+  samá dvě okna i v `order`. `Super+Shift+šipky` je v Hyprlandu vždycky takové
+  prohození, i mezi nesousedními sloty (naměřeno na 4 oknech, vektor zalogovaný
+  z `recalculate`); soused se ale volí podle vnitřního vektoru, ne podle geometrie.
+  Jiné změny pořadí se ignorují — po `Super+G` dokola přidává nová instance algoritmu
+  okna po jednom, a dřívější obecná substituce i mazání chybějících oken tím `promote`
+  ztrácely (naměřeno). Z `order` se proto nemažou dlaždicová okna workspace, která
+  v `ctx.targets` jen chybí. Plovoucí, přesunutá a zavřená okna se mažou — okno po
+  `Super+V` tam a zpátky jde na konec bufferu jako nové, ne zpátky do svého slotu.
+- **Klíč okna je `stable_id`, ne `address`.** Adresa se po zavření recykluje — nové
+  okno dostalo adresu právě zavřeného a zdědilo jeho slot i stranu hlavního pole.
+  `stable_id` je rostoucí čítač.
+- **`Super+Tab` jde podle vnitřního pořadí Hyprlandu**, ne podle slotů na obrazovce —
+  na začátku je to pořadí otevření, mění ho swap a move. Po `promote` tak „další"
+  nemusí být vizuální soused.
+- Pod jiným layoutem je `promote`/`mirror` neznámý layoutmsg — dispatcher vrátí chybu
+  (`Unknown dwindle layoutmsg: mirror`) a nic se nestane.
+- `promote` míří na `hl.get_active_window()`; po `mirror` se pod kurzorem ocitne jiné okno
+  a fokus může přeskočit za myší.
 
 **Pozor na `hyprctl dispatch` v 0.56** — bere Lua, ne starou syntaxi (`exec [workspace 9 silent] kitty`
 skončí na parse error). Dispatchery jako `hl.dsp.window.close()` nebo `hl.dsp.window.move({…})`
@@ -174,6 +218,7 @@ stálo opak, protože se hledalo na špatných místech:
 - **`hl.dsp.layout("…")` není přepínač layoutu**, ale `layoutmsg` do toho aktivního —
   protějšek volitelného `layout_msg(ctx, msg)` v provideru. Proto je `Super+J`
   (`hl.dsp.layout("togglesplit")`) pod `lua:thirds` tichý no-op: provider `layout_msg` nemá.
+  `lua:twothirds` ho má (`promote`, `mirror`, viz výš).
 - **Runtime `hl.workspace_rule({ workspace = "name:4", layout = "master" })` přepne
   i existující workspace** a přebije statické pravidlo z configu. Ověřeno geometrií
   přes `hyprctl repl`: ws 2 z `lua:thirds` (2×2531) na `master` (2785 + 2277), ws 4
@@ -195,7 +240,7 @@ stálo opak, protože se hledalo na špatných místech:
 - `hyprctl repl` je mimochodem výborný nástroj na zkoumání `hl.*` za běhu.
 
 Používá se to na `Super+G` / `Super+Shift+G` (funkce `cycleLayout` v `hyprland.lua`, cyklus
-`lua:thirds` → `dwindle` → `master` → `scrolling`). Je to první bind v configu, který místo
+`lua:thirds` → `lua:twothirds` → `dwindle` → `master` → `scrolling`). Je to první bind v configu, který místo
 dispatcheru dostává Lua funkci. **`just reload` runtime pravidla zahodí a existující
 workspace přehodnotí** — naměřeno geometrií: ws 2 přepnutý na master se vrátil na
 `lua:thirds` (2×2531), ws 4 na `scrolling`. Trvalá změna = editace workspace rules
@@ -204,13 +249,14 @@ v `hyprland.lua`, dočasná = `Super+G`.
 **Správa oken z klávesnice je v `hyprland.lua` hned za focus bindy.** `Super+Shift+šipky`
 přesun, `Super+Tab`/`+Shift` swap next/prev, `Super+Ctrl+šipky` resize, `Super+F`/`+Shift`
 fullscreen/maximized, `Super+Shift+P`/`+C` pin/center, `Super+G`/`+Shift` další/předchozí
-layout aktivního workspace (viz výš). Naměřené chování:
+layout aktivního workspace, `Super+Return`/`Super+O` promote/mirror pod `lua:twothirds`
+(viz výš). Naměřené chování:
 
 - **Přesun a swap pod `lua:thirds` fungují bez zásahu do provideru** —
   `Config::Lua::Layouts::CLuaTiledAlgorithm` má `moveTargetInDirection` i `swapTargets`,
   takže stačí přehodit pořadí v `ctx.targets` a `recalculate` doběhne sám. `layout_msg`
   k tomu potřeba není.
-- **Resize je pod `lua:thirds` no-op**, i když `CLuaTiledAlgorithm::resizeTarget` existuje.
+- **Resize je pod `lua:thirds` i `lua:twothirds` no-op**, i když `CLuaTiledAlgorithm::resizeTarget` existuje.
   Dispatcher projde (`ok`, nic v logu), ale geometrie
   se nezmění — `recalculate` počítá třetiny od nuly a uloženou velikost ignoruje. Na ws 4
   a 5 (`scrolling`, `master`) resize funguje, ověřeno: 2526 → 2126 px po `x = -400`.

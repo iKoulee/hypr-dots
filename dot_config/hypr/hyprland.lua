@@ -152,6 +152,169 @@ pcall(hl.layout.register, "thirds", {
     end,
 })
 
+-- "twothirds" — hlavní pole přes 2/3 šířky pro jedno okno, zbylá třetina je
+-- buffer dělený zlatou spirálou: každé další okno dostane polovinu zbytku a směr
+-- řezu rotuje nahoře → vpravo → dole → vlevo. Poslední okno dostane celý zbytek.
+--
+--   [      1      1      |  2  ]
+--   [      1      1      |5 6|3]
+--   [      1      1      | 4 |3]
+--
+-- Ovládá se přes layoutmsg (bindy u správy oken níž):
+--   "promote" — aktivní okno do hlavního pole, dosavadní hlavní na vrchol bufferu;
+--               na hlavním okně ho prohodí s vrcholem bufferu
+--   "mirror"  — hlavní pole vlevo/vpravo, per workspace; spirála se zrcadlí s ním
+--
+-- Stav (strana, vlastní pořadí oken) MUSÍ žít v closure provideru a měnit se jen
+-- přes layout_msg. Registrace je v pcall, takže po `hyprctl reload` běží dál
+-- původní provider s původní closure, zatímco bindy jsou už z nového Lua stavu —
+-- tabulka sdílená s bind funkcí by se po prvním reloadu rozpojila.
+--
+-- Pořadí: `promote` přeskládá okna mimo Hyprland, takže provider drží vlastní
+-- `order`. Super+Tab a Super+Shift+šipky ale přehazují pořadí v Hyprlandu
+-- (swapTargets/moveTargetInDirection nad ctx.targets). Proto se při stejné
+-- množině oken změna ctx.targets proti minulému přepočtu přenese do `order` jako
+-- substituce prvků (seen[i] → H[i]) — prohození dvou oken v Hyprlandu prohodí
+-- stejná dvě okna i tady, ať jsou zrovna kdekoli.
+do
+    local MAIN_RATIO = 2 / 3
+    local SPIRAL = { "top", "right", "bottom", "left" }
+
+    local mirrored = {}   -- workspace id → true, když je hlavní pole vpravo
+    local order    = {}   -- workspace id → { adresa okna, … } v pořadí slotů
+    local seen     = {}   -- workspace id → pořadí ctx.targets při minulém přepočtu
+
+    -- Odřízne z boxu polovinu na dané straně; vrátí (odříznuté, zbytek).
+    local function cut(b, side)
+        if side == "top" then
+            local h = b.h / 2
+            return { x = b.x, y = b.y, w = b.w, h = h },
+                   { x = b.x, y = b.y + h, w = b.w, h = b.h - h }
+        elseif side == "bottom" then
+            local h = b.h / 2
+            return { x = b.x, y = b.y + b.h - h, w = b.w, h = h },
+                   { x = b.x, y = b.y, w = b.w, h = b.h - h }
+        elseif side == "left" then
+            local w = b.w / 2
+            return { x = b.x, y = b.y, w = w, h = b.h },
+                   { x = b.x + w, y = b.y, w = b.w - w, h = b.h }
+        else -- right
+            local w = b.w / 2
+            return { x = b.x + b.w - w, y = b.y, w = w, h = b.h },
+                   { x = b.x, y = b.y, w = b.w - w, h = b.h }
+        end
+    end
+
+    -- Boxy slotů 1..n pro hlavní pole vlevo; zrcadlí se až nakonec.
+    local function slots(a, n)
+        if n == 1 then return { { x = a.x, y = a.y, w = a.w, h = a.h } } end
+        local mainW = a.w * MAIN_RATIO
+        local boxes = { { x = a.x, y = a.y, w = mainW, h = a.h } }
+        local rest = { x = a.x + mainW, y = a.y, w = a.w - mainW, h = a.h }
+        for i = 2, n - 1 do
+            boxes[i], rest = cut(rest, SPIRAL[(i - 2) % #SPIRAL + 1])
+        end
+        boxes[n] = rest
+        return boxes
+    end
+
+    local function key(t)
+        return t.window and t.window.address or ("idx:" .. t.index)
+    end
+
+    local function wsId(ctx)
+        local w = ctx.targets[1] and ctx.targets[1].window
+        return w and w.workspace and w.workspace.id or 0
+    end
+
+    -- Sladí vlastní pořadí s ctx.targets (viz komentář nahoře).
+    local function reconcile(ws, H)
+        local prev, ord = seen[ws], order[ws] or {}
+        local inH = {}
+        for _, k in ipairs(H) do inH[k] = true end
+
+        local sameSet = prev ~= nil and #prev == #H
+        if sameSet then
+            for _, k in ipairs(prev) do
+                if not inH[k] then sameSet = false break end
+            end
+        end
+
+        local result = {}
+        if sameSet then
+            local subst = {}
+            for i, k in ipairs(prev) do subst[k] = H[i] end
+            for i, k in ipairs(ord) do result[i] = subst[k] or k end
+        else
+            local used = {}
+            for _, k in ipairs(ord) do
+                if inH[k] and not used[k] then
+                    result[#result + 1] = k
+                    used[k] = true
+                end
+            end
+            for _, k in ipairs(H) do
+                if not used[k] then result[#result + 1] = k end
+            end
+        end
+
+        order[ws], seen[ws] = result, H
+        return result
+    end
+
+    pcall(hl.layout.register, "twothirds", {
+        recalculate = function(ctx)
+            local n = #ctx.targets
+            if n == 0 then return end
+
+            local ws = wsId(ctx)
+            local byKey, H = {}, {}
+            for i, t in ipairs(ctx.targets) do
+                H[i] = key(t)
+                byKey[H[i]] = t
+            end
+            local ord = reconcile(ws, H)
+
+            local a = ctx.area
+            local boxes = slots(a, n)
+            for i, k in ipairs(ord) do
+                local b = boxes[i]
+                if mirrored[ws] then
+                    b.x = 2 * a.x + a.w - b.x - b.w
+                end
+                byKey[k]:place(b)
+            end
+        end,
+
+        layout_msg = function(ctx, msg)
+            if #ctx.targets == 0 then return true end
+            local ws = wsId(ctx)
+
+            if msg == "mirror" then
+                mirrored[ws] = not mirrored[ws] or nil
+                return true
+            elseif msg == "promote" then
+                local ord = order[ws]
+                local active = hl.get_active_window()
+                if not ord or #ord < 2 or not active then return true end
+                local k
+                for i, addr in ipairs(ord) do
+                    if addr == active.address then k = i break end
+                end
+                if not k then return true end   -- plovoucí nebo cizí okno
+                if k == 1 then
+                    ord[1], ord[2] = ord[2], ord[1]
+                else
+                    local w = table.remove(ord, k)
+                    table.insert(ord, 1, w)
+                end
+                return true
+            end
+            return false
+        end,
+    })
+end
+
 
 -----------------------
 ---- LOOK AND FEEL ----
@@ -507,6 +670,15 @@ hl.bind(mainMod .. " + SHIFT + down",  hl.dsp.window.move({ direction = "down" }
 hl.bind(mainMod .. " + Tab",         hl.dsp.window.swap({ next = true }))
 hl.bind(mainMod .. " + SHIFT + Tab", hl.dsp.window.swap({ prev = true }))
 
+-- Ovládání layoutu lua:twothirds (viz CUSTOM LAYOUTS nahoře). Jde to přes
+-- layoutmsg do provideru, ne přes Lua funkci — stav musí zůstat v jeho closure.
+-- Pod jiným layoutem je to neznámý layoutmsg: dispatcher vrátí chybu
+-- (`Unknown dwindle layoutmsg`, `… rejected layoutmsg`) a nic se nestane.
+-- Super+Tab výš se řídí vnitřním pořadím Hyprlandu (pořadí otevření), ne sloty
+-- na obrazovce, takže po promote „další" nemusí být soused.
+hl.bind(mainMod .. " + Return", hl.dsp.layout("promote"))   -- aktivní okno do hlavního pole
+hl.bind(mainMod .. " + O",      hl.dsp.layout("mirror"))    -- hlavní pole vlevo/vpravo
+
 -- Přepnutí layoutu aktivního workspace (Super+G dál, Super+Shift+G zpět).
 -- `hl.dsp.layout` to není, ten jen posílá layoutmsg. Cesta vede přes
 -- `hl.workspace_rule` zavolané za běhu: přepne i existující workspace a přebije
@@ -527,9 +699,9 @@ hl.bind(mainMod .. " + SHIFT + Tab", hl.dsp.window.swap({ prev = true }))
 -- - Ikona ve waybaru je statická podle jména workspace a přepnutí neukáže,
 --   proto notifikace. `notify-send` je z /usr/bin. ID poslední notifikace
 --   je v `$XDG_RUNTIME_DIR`, takže ji další stisk nahradí místo přidání.
--- - Pod `lua:thirds` nefunguje resize, `Super+J` (togglesplit) má smysl
---   jen pod dwindle.
-local layoutCycle = { "lua:thirds", "dwindle", "master", "scrolling" }
+-- - Pod `lua:thirds` ani `lua:twothirds` nefunguje resize, `Super+J`
+--   (togglesplit) má smysl jen pod dwindle.
+local layoutCycle = { "lua:thirds", "lua:twothirds", "dwindle", "master", "scrolling" }
 local layoutOverride = {}   -- jméno workspace → { layout = string, at = os.time() }
 
 local function shellQuote(s)

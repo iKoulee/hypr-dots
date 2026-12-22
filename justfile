@@ -94,19 +94,13 @@ hud-debug:
     systemctl --user stop hypr-hud.service
     ~/.local/bin/hypr-hud run
 
-# Přepnout na openssh agenta místo gcr (kvůli SSH klíčům z KeePassXC)
-enable-keyring-integration:
-    # Není to chezmoi, je to stav stroje — proto samostatný recept, ať to jde zopakovat.
-    systemctl --user mask --now gcr-ssh-agent.socket gcr-ssh-agent.service
-    systemctl --user enable --now ssh-agent.socket
-    systemctl --user daemon-reload
-    @echo "Hotovo. Odhlásit a přihlásit, pak ověřit: echo \$SSH_AUTH_SOCK"
-
-# Vrátit zpět na gcr-ssh-agent (rollback fáze SSH agenta)
-disable-keyring-integration:
-    systemctl --user disable --now ssh-agent.socket
+# Bez --now u ssh-agent.socket: běžící session na něm visí až do odhlášení.
+# Vrátit stroj na gcr-ssh-agent (jednorázově, kde proběhl enable-keyring-integration)
+restore-gnome-keyring:
+    systemctl --user disable ssh-agent.socket
     systemctl --user unmask gcr-ssh-agent.socket gcr-ssh-agent.service
     systemctl --user daemon-reload
+    @echo "Hotovo. V KeePassXC vypnout Secret Service a SSH Agent, pak odhlásit a přihlásit."
 
 # Vyzkoušet zobrazení notifikací (low / normal / critical)
 test-notify:
@@ -232,5 +226,5 @@ rdp-firewall-off:
     sudo ufw delete allow in on {{ rdp_vpn_if }} to any port {{ rdp_port }} proto tcp
 
 # První nasazení na nový stroj: apply + enable
-bootstrap: apply enable-services enable-keyring-integration
+bootstrap: apply enable-services
     @echo "Bootstrap dokončen."

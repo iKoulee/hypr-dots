@@ -51,6 +51,8 @@ just --list           # přehled všech příkazů
 Tamtéž je i `.config/keepassxc` (obsahuje privátní KeeShare klíč a stav), takže KeePassXC
 se konfiguruje ručně v GUI — kroky jsou v `README.md`.
 
+**Smazání souboru ze zdroje ho v `$HOME` nesmaže.** Cílová cesta musí do `.chezmoiremove`.
+
 ## Architecture
 
 ### Autostart: systemd user services (preferovaná metoda)
@@ -1056,16 +1058,21 @@ nepotřebuje** — ověřeno, se session hodnotou `/usr/lib/x86_64-linux-gnu` na
 
 ### Keyring a hesla
 
-Password manager je **KeePassXC**, spouštěný jako `keepassxc.service` na
-`hyprland-session.target` (stejný vzor jako waybar/mako). Zároveň je to poskytovatel
-Secret Service — vlastní `org.freedesktop.secrets`, které dřív držel gnome-keyring.
-`Super+Shift+K` vyvolá okno (aplikace je single-instance, běží schovaná v trayi).
+Systémová klíčenka je **gnome-keyring** — vlastní `org.freedesktop.secrets` a jede ze
+systémového `gnome-keyring-daemon.service`, repo do něj nijak nezasahuje. **KeePassXC** je
+jen password manager: `keepassxc.service` na `hyprland-session.target` (stejný vzor jako
+waybar/mako), `Super+Shift+K` vyvolá okno (aplikace je single-instance, běží schovaná v trayi).
 
-**KeePassXC musí být z nixu, ne ze snapu.** Ověřeno v
-`/var/lib/snapd/apparmor/profiles/snap.keepassxc.keepassxc`: snap smí bindovat jen
-`org.keepassxc.KeePassXC.MainWindow` a `org.kde.StatusNotifierItem-*`, takže Secret
-Service jméno vlastnit nemůže, a z `/run/user/1000/` vidí jen svůj `snap.keepassxc/`
-adresář, takže nedosáhne na ssh-agent socket. Obojí je tichý fail, ne chybová hláška.
+**KeePassXC jako poskytovatel Secret Service se neosvědčil** (srpen–prosinec 2026), nevracet.
+Zbyly po něm dvě věci, na které se nesmí zapomenout:
+
+- **`.chezmoiremove`** maže z `$HOME` starý drop-in `gnome-keyring-daemon.service.d/override.conf`
+  a user-level `org.freedesktop.secrets.service`. Samotné smazání ze zdroje by je tam nechalo.
+- **V GUI KeePassXC musí být *Secret Service Integration* vypnutá**, jinak se s gnome-keyringem
+  přetahuje o totéž jméno. Config není v chezmoi, takže to repo nezařídí.
+
+KeePassXC je z nixu; snap má příliš těsný AppArmor profil (z `/run/user/1000/` vidí jen svůj
+`snap.keepassxc/` adresář).
 
 **Past: `LD_LIBRARY_PATH` vs. nix binárky.** `start-hyprland-nix` kvůli NVIDII nastavuje
 `LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu` a dědí to všechno, co Hyprland spustí. Nixová
@@ -1079,12 +1086,11 @@ místech:
 - `dot_local/bin/executable_keepassxc` je shim, který proměnnou odstraní a předá řízení
   nixové binárce. `~/.local/bin` je v `PATH` **před** `~/.nix-profile/bin`, takže stíní
   i holé `keepassxc` napsané v terminálu. Na shim míří keybind `Super+Shift+K`
-  i `Exec=` v D-Bus service souboru — proto **ne** přes `nixBin`, na rozdíl od wofi
-  a makoctl.
+  — proto **ne** přes `nixBin`, na rozdíl od wofi a makoctl.
 
 To pořadí v `PATH` platilo dlouho **jen v terminálu** — `~/.profile` ho tam přidá, ale
 `start-hyprland-nix` ne, takže PATH Hyprlandu (a tedy i wofi a všeho z keybindů) shim
-míjel; ověřitelné v `/proc/<hyprland>/environ`. Proto míří keybindy a `Exec=` na shim
+míjel; ověřitelné v `/proc/<hyprland>/environ`. Proto míří keybindy na shim
 absolutní cestou. Dorovnané je to až od doby, kdy `start-hyprland-nix` předsazuje
 `~/.local/bin` — absolutní cesty zůstávají, protože nezávisí na tom, jestli je
 `~/.local/bin` nasazený.
@@ -1102,7 +1108,7 @@ a starým X11 systrayem **v okamžiku vytvoření tray ikony**, tedy hned při s
 to nedožene. `org.kde.StatusNotifierWatcher` poskytuje waybar; oba unity ale startují
 prakticky současně (naměřeno 16 ms rozdíl) a waybar to jméno registruje až ~400 ms po
 startu procesu. Kdo prohraje závod, spadne na X11 systray, který v Hyprlandu nikdo nemá —
-ikona pak **není nikde a nic se nezaloguje**, služba přitom běží a Secret Service drží.
+ikona pak **není nikde a nic se nezaloguje**, služba přitom běží.
 Samotné `After=waybar.service` nestačí (systemd čeká na start procesu, ne na registraci
 jména), proto je v unitu navíc
 
@@ -1110,11 +1116,9 @@ jména), proto je v unitu navíc
 ExecStartPre=-/usr/bin/gdbus wait --session --timeout 10 org.kde.StatusNotifierWatcher
 ```
 
-Prefix `-` je schválně: bez waybaru má keepassxc naběhnout i tak, kvůli Secret Service.
+Prefix `-` je schválně: bez waybaru má keepassxc naběhnout i tak.
 Timeout je krátký záměrně — naměřeno 370–395 ms na čtyřech boot cyklech, takže 10 s je
-25násobná rezerva. Delší čekání navíc rozšiřuje okno, ve kterém D-Bus aktivace
-`org.freedesktop.secrets` (je activatable, `Exec=` míří na shim) spustí druhou instanci
-mimo unit.
+25násobná rezerva.
 Kontrola, kdo je reálně v trayi (keepassxc tam musí mít vlastní `:1.N/StatusNotifierItem`,
 `busctl --user list | grep keepassxc` dá odpovídající PID):
 
@@ -1128,31 +1132,19 @@ Stejný závod hrozí každé další tray aplikaci spouštěné z `hyprland-ses
 Druhá past: `hyprpolkitagent` se instaluje do `libexec/`, ne do `bin/`, takže
 v `~/.nix-profile/bin/` není — `ExecStart` míří na `%h/.nix-profile/libexec/hyprpolkitagent`.
 
-Secret Service se přepíná dvěma soubory:
-
-- `dot_config/systemd/user/gnome-keyring-daemon.service.d/override.conf` — nechává
-  gnome-keyringu jen `pkcs11` (certifikátové úložiště), `secrets` mu odebírá
-- `dot_local/share/dbus-1/services/org.freedesktop.secrets.service.tmpl` — user-level
-  D-Bus aktivace stíní systémovou z `/usr/share/dbus-1/services/`. D-Bus service soubory
-  neumí `%h`, proto chezmoi template s `{{ .chezmoi.homeDir }}`.
-
 Kontrolní bod je `busctl --user list | grep org.freedesktop.secrets` — musí ukazovat na
-keepassxc. Skupina vystavená přes Secret Service je nastavení v databázi, ne v configu;
-bez ní je služba na D-Bus, ale nevrací žádnou kolekci (`Collections` → `ao 0`).
+`gnome-keyring-d`.
 
-Při přechodu **se stará hesla z `login.keyring` nemigrovala** — vědomé rozhodnutí. Zbyly
-tam nedostupné a to včetně Chrome/Chromium/Vivaldi Safe Storage klíčů, takže uložená
-hesla v prohlížečích jsou pryč.
+**Autologin klíčenku neodemkne.** `pam_gnome_keyring` ji odemyká heslem zadaným v GDM,
+a při `gdm-autologin` žádné není — gnome-keyring se pak na heslo zeptá při prvním použití.
+Totéž platí pro klíčenku s jiným heslem, než je přihlašovací; výchozí je ta zapsaná
+v `~/.local/share/keyrings/default`, ne nutně `login`.
 
-SSH agent: gcr-ssh-agent je maskovaný a místo něj jede `ssh-agent.socket`
-(`/run/user/1000/openssh_agent`), protože do gcr agenta KeePassXC klíče vkládat neumí.
-`SSH_AUTH_SOCK` se nastavuje ve `start-hyprland-nix` — musí to být tam, GDM/PAM ho nastaví
-dřív než Hyprland — a zároveň musí být v obou seznamech ve start hooku
-(`dbus-update-activation-environment` i `import-environment`), jinak ho user services
-neuvidí. Přepnutí dělá `just enable-keyring-integration` (stav stroje, ne chezmoi),
-rollback `just disable-keyring-integration`. **Vedlejší efekt: gnome-keyring už
-automaticky nenačítá klíče z `~/.ssh`** — buď patří do KeePassXC databáze, nebo se
-načtou ručně přes `ssh-add`.
+SSH agent je **gcr-ssh-agent** (`/run/user/1000/gcr/ssh`): sám nabízí klíče z `~/.ssh`
+a passphrase si bere z klíčenky. KeePassXC do něj klíče vkládat neumí. `SSH_AUTH_SOCK` se
+nastavuje ve `start-hyprland-nix` a musí být i v obou seznamech ve start hooku
+(`dbus-update-activation-environment` i `import-environment`). Na stroji, kde byl kvůli
+KeePassXC gcr agent zamaskovaný, ho jednorázově vrátí `just restore-gnome-keyring`.
 
 Browser integrace: `~/.mozilla/native-messaging-hosts/org.keepassxc.keepassxc_browser.json`
 míří na `~/.nix-profile/bin/keepassxc-proxy`. **Se snap Firefoxem to nefunguje** — jeho
@@ -1325,7 +1317,7 @@ takže to není teoretická obava. Hlídá to `dot_local/bin/executable_wayrdp-g
 | `just rdp-check` | `wayrdp --check` + `wayrdp-guard config` |
 
 ufw **samo nezapíná nic** — `sudo ufw enable` může odříznout SSH a jiné služby, je to ruční
-krok. Pravidla jsou stav stroje a chtějí sudo, stejně jako `enable-keyring-integration`.
+krok. Pravidla jsou stav stroje a chtějí sudo.
 Do internetu nevystavovat ani tak. Justfile volá guard ze zdroje (`rdp_guard`), ne
 z `~/.local/bin`, aby fungoval i před `just apply` a z worktree. Guard hlídá jen stav
 při startu — když se ufw vypne za běhu, služba běží dál až do restartu.
@@ -1396,8 +1388,8 @@ Oprava má tři části a **všechny jsou nutné**:
 
 **Shim v `PATH` sám nestačí.** Kvůli `DBusActivatable=true` spouští wofi i `xdg-open`
 (přes gio) aplikaci D-Bus aktivací a systémový service soubor má `Exec=/usr/bin/apostrophe
---gapplication-service` absolutní cestou. User-level service soubor ho stíní stejně jako
-u `org.freedesktop.secrets` (sekce Keyring a hesla), proto chezmoi template kvůli `homeDir`.
+--gapplication-service` absolutní cestou. User-level service soubor ho stíní; D-Bus service
+soubory neumí `%h`, proto chezmoi template kvůli `homeDir`.
 
 `mimeapps.list` je `modify_` skript, ne spravovaný soubor — zapisují si do něj aplikace
 samy (Firefox, Thunderbird, …). Skript dostane aktuální obsah na stdin a jen vynutí klíče

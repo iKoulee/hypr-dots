@@ -1,0 +1,5 @@
+# Smazání souboru ze zdroje ho v $HOME nechá ležet — odebrat ho musí tenhle seznam.
+# Pozůstatky po KeePassXC v roli systémové klíčenky: dokud tam jsou, gnome-keyring
+# nesmí poskytovat Secret Service a D-Bus aktivace míří na KeePassXC.
+.config/systemd/user/gnome-keyring-daemon.service.d/override.conf
+.local/share/dbus-1/services/org.freedesktop.secrets.service

@@ -82,9 +82,9 @@ Přihlašovací jméno je tvůj uživatel, heslo to z `rdp-setup` (není to syst
 nix profile install nixpkgs#keepassxc nixpkgs#hyprpolkitagent
 ```
 
-**KeePassXC musí být z nixu, ne ze snapu.** Snap confinement mu neumožňuje ani vlastnit
-`org.freedesktop.secrets`, ani sáhnout na ssh-agent socket — detaily v sekci Keyring
-a hesla v `CLAUDE.md`. Pokud na stroji snap verze je, po ověření nixové ji odstraň
+KeePassXC slouží jen jako password manager; systémová klíčenka i SSH agent jsou
+gnome-keyring a gcr (viz sekce Keyring a hesla v `CLAUDE.md`). Služba spouští nixovou
+verzi, ne snap. Pokud na stroji snap verze je, po ověření nixové ji odstraň
 (`snap remove keepassxc`) a config přenes:
 
 ```bash
@@ -107,11 +107,9 @@ takže tohle chezmoi nenasadí a je potřeba to nacvakat:
 
 - **General** → *Automatically open previously opened databases*, *Minimize window at
   application startup*, *Show tray icon*, *Minimize instead of close*
-- **Secret Service Integration** → zapnout, a v databázi vybrat skupinu, která se má
-  vystavit (typicky nová skupina „Secret Service"). **Bez vybrané skupiny integrace
-  tiše nefunguje** — na D-Bus je, ale nevrací žádnou kolekci.
-- **SSH Agent** → *Enable SSH Agent integration*; u jednotlivých entries pak
-  Advanced → SSH Agent → *Add key to agent when database is opened*.
+- **Secret Service Integration** → nechat **vypnuté**, jinak se KeePassXC přetahuje
+  s gnome-keyringem o `org.freedesktop.secrets`.
+- **SSH Agent** → nechat vypnuté, klíče spravuje gcr-ssh-agent.
 
 ## Firefox mimo snap (nutné pro KeePassXC browser integraci)
 
@@ -205,16 +203,16 @@ Tohle je případ tohoto stroje: repo bylo naklonované na `~/repos/GitHub/iKoul
    just enable-services
    ```
 
-4. Přepni systém na openssh agenta místo gcr (kvůli SSH klíčům z KeePassXC):
+4. Jen na stroji, kde byl systémovou klíčenkou KeePassXC (dřívější
+   `just enable-keyring-integration`), vrať gnome-keyring a gcr agenta:
 
    ```bash
-   just enable-keyring-integration
+   just restore-gnome-keyring
    ```
 
-   **Efekt nastane až po odhlášení a přihlášení.** Zároveň tím přestane fungovat
-   automatické načítání klíčů z `~/.ssh`, které dělal gnome-keyring — klíče je potřeba
-   buď přidat do KeePassXC databáze, nebo je po přihlášení načíst ručně přes `ssh-add`.
-   Rollback: `just disable-keyring-integration`.
+   Pak v KeePassXC vypni *Secret Service Integration* a *SSH Agent* a **odhlas se
+   a přihlas**. Hesla, která si aplikace mezitím uložily do KeePassXC, se nepřenášejí —
+   zůstávají v jeho databázi.
 
 ## Běžné příkazy
 
@@ -229,8 +227,7 @@ just waybar-log        # log panelu — sem chodí chyby GTK3 CSS
 just restart-keepassxc # restart správce hesel (databáze se pak musí znovu odemknout)
 just enable-services   # systemctl --user enable --now všechny session services
 just disable-services  # systemctl --user disable --now všechny session services
-just enable-keyring-integration   # přepnout na openssh agenta místo gcr
-just disable-keyring-integration  # rollback zpět na gcr-ssh-agent
+just restore-gnome-keyring   # jednorázově vrátit gcr-ssh-agent (viz krok 4 výše)
 just screenshot         # snímek výřezu myší (test bez klávesové zkratky)
 just screenshot-edit    # snímek výřezu rovnou do editoru satty
 just screenshots        # otevřít adresář se screenshoty
@@ -242,7 +239,7 @@ just hud-close          # zavřít control center (záchranná brzda)
 just restart-hud        # restart control centeru po změně QML
 just hud-debug          # control center na popředí s logy
 just hud-ipc            # vypsat registrované IPC cíle a funkce
-just bootstrap          # apply + enable-services + enable-keyring-integration
+just bootstrap          # apply + enable-services
 just --list             # přehled všech příkazů
 ```
 

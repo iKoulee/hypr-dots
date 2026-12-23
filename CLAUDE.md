@@ -39,7 +39,8 @@ just --list           # přehled všech příkazů
 | `dot_config/waybar/` | `~/.config/waybar/` |
 | `dot_config/wofi/` | `~/.config/wofi/` |
 | `dot_config/mako/` | `~/.config/mako/` |
-| `dot_config/kitty/` | `~/.config/kitty/` (jen `Shift+Insert` → clipboard, zbytek jsou výchozí hodnoty) |
+| `dot_config/kitty/` | `~/.config/kitty/` (barvy, písmo a pár voleb chování; co v souboru není, je výchozí hodnota) |
+| `dot_bash_aliases` | `~/.bash_aliases` (funkce `ssh`, viz sekce Kitty a SSH; načítá ho debianí `~/.bashrc`, který v repu není) |
 | `dot_config/systemd/user/` | `~/.config/systemd/user/` |
 | `dot_local/bin/executable_*` | `~/.local/bin/` (nasazeno jako spustitelné) |
 | `dot_local/share/applications/` | `~/.local/share/applications/` |
@@ -292,6 +293,7 @@ opisují:
 | `dot_config/waybar/style.css`, `dot_config/wofi/style.css` | `@define-color` (GTK3 nemá custom properties) |
 | `dot_config/mako/config` | hexy natvrdo |
 | `dot_config/satty/config.toml` | `[color-palette]` |
+| `dot_config/kitty/kitty.conf` | `color0`–`color17`, `background`, … (ANSI paleta z oficiálního tokyonight) |
 
 Při přidání barvy ji zaveď nejdřív ve `Style.qml` a teprve pak opiš. Satty má navíc
 `#ff9e64` (oranžová), která ve `Style.qml` protějšek nemá.
@@ -683,6 +685,29 @@ Kontrola geometrie po nasazení (očekává se `3072×648` na `[1024, 56]`):
 hyprctl clients -j | jq -r '.[] | select(.class=="quake-term")
     | "\(.at) \(.size) float=\(.floating) ws=\(.workspace.name)"'
 ```
+
+### Kitty a SSH
+
+Kitty hlásí `TERM=xterm-kitty`, ke kterému vzdálené stroje většinou nemají terminfo
+(`unknown terminal type`). Funkce `ssh` v `dot_bash_aliases` proto uvnitř kitty volá
+`kitten ssh`, který terminfo při připojení nahraje do `~/.terminfo` na serveru.
+
+- **Holý alias nestačí.** `kitten ssh` mimo okno kitty končí chybou (`meant to run inside
+  a kitty window`), proto funkce bez terminálu na stdin/stdout nebo mimo kitty volá
+  obyčejné `ssh`. Skripty, git, scp a rsync volají binárku přímo a funkce se jich netýká.
+- **Root na serveru terminfo nemá** — po `sudo -i` nebo `su` se hláška může vrátit. Pomůže
+  systémový balíček `kitty-terminfo` na serveru, nebo jednorázově `TERM=xterm-256color`.
+- `term xterm-256color` v `kitty.conf` se nepoužívá: programy by přišly o schopnosti,
+  které terminfo kitty popisuje.
+
+Kontrola configu bez nasazení (musí vypsat `[]`):
+
+```bash
+kitty +runpy 'from kitty.config import load_config; b=[]; load_config("dot_config/kitty/kitty.conf", accumulate_bad_lines=b); print(b)'
+```
+
+Běžící kitty načte změny přes `Ctrl+Shift+F5`. Test bez okna na ploše jde přes
+`kitty --start-as=hidden` s `--listen-on` a `kitten @ get-text`.
 
 ### Audio
 

@@ -86,6 +86,7 @@ PanelWindow {
         // Stav DND se dá jen číst (mako o změně režimu nic nevysílá), takže
         // se pollinguje — ale jen dokud je panel otevřený.
         Dnd.polling = visible;
+        Network.watching = visible;
     }
 
     HudFrame {
@@ -137,6 +138,10 @@ PanelWindow {
         SectionMedia {
             width: parent.width
             open: hud.visible
+        }
+
+        SectionNetwork {
+            width: parent.width
         }
 
         SectionDnd {

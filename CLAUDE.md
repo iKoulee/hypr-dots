@@ -354,7 +354,7 @@ Dnes už tam není a roli přebral `Environment=` v unitu.
 ### Waybar
 
 `dot_config/waybar/config` je JSON. Moduly: workspaces (vlevo), mpris/clock (střed),
-dnd/tray/cpu/memory/network/language/pulseaudio/hud + napájení (vpravo). Vyžaduje
+dnd/tray/cpu/memory/network/vpn/language/pulseaudio/hud + napájení (vpravo). Vyžaduje
 **JetBrainsMono Nerd Font**.
 
 `just reload-waybar` po změně CSS (posílá SIGUSR2, jehož default je `reload` — viz
@@ -392,6 +392,18 @@ Klíč se porovnává se **jménem** workspace, ne s id — u nepojmenovaných j
 okolností `"1"`, `"2"`, …, takže `"4"` sedí; pojmenovaný workspace by potřeboval klíč
 podle jména. `default` pokrývá zbytek, tedy i workspace 6–10 a `special:magic`, které
 globální `lua:thirds` opravdu mají.
+
+#### Rozložení klávesnice
+
+`hyprland/language` musí mít `keyboard-name`. Bez něj bere události ze všech klávesnic
+a virtuální (`wtype`, wayrdp) při zániku pošle `activelayout>>…,none` — modul pak zůstane
+prázdný až do dalšího přepnutí. Jméno je to z `hyprctl devices`, přesná shoda; při výměně
+klávesnice nebo přechodu na bezdrátový přijímač se musí změnit, jinak indikátor zamrzne.
+Po restartu waybaru s aktivní češtinou ukazuje `US` až do prvního přepnutí: počáteční stav
+hledá jméno jako podřetězec a trefí dřív uvedené `…-k10-max-mouse`.
+
+Podobně `network` musí mít `interface` (`en*`), jinak si s připojenou VPN vybere `tun0`
+a místo adresy ethernetu ukáže adresu tunelu.
 
 #### Tlačítka napájení
 
@@ -802,7 +814,7 @@ Keybindy v `hyprland.lua` (`makoctl` volaný absolutní cestou přes `nixBin`, s
 
 ### Control center (QuickShell)
 
-Popup panel s hlasitostí, přehrávačem, DND přepínačem a hodinami. `Super+C` nebo `just hud`.
+Popup panel s hlasitostí, přehrávačem, sítí a VPN, DND přepínačem a hodinami. `Super+C` nebo `just hud`.
 Stack je **quickshell 0.3.0** (`nix profile install nixpkgs#quickshell`) — QML/Qt6 shell
 framework, ne hotová aplikace; celý panel je QML v tomhle repu.
 
@@ -941,6 +953,42 @@ teď dvě — `hud-blur` (`^hypr-hud$`) a `waybar-blur` (`^waybar$`), obě s `ig
 Práh je pod alfou výplně (HUD 0.88, panel waybaru taky 0.88), takže se rozmazává výplň, ale
 ne průhledné okolí seříznutých rohů — a u waybaru ani prázdno vedle 2200px surface.
 
+#### Síť a VPN
+
+`dot_local/bin/executable_hypr-net` (nasazeno jako `~/.local/bin/hypr-net`) je jediné místo,
+které volá `nmcli`. Čte ho HUD (`Services/Network.qml`) i waybar modul `custom/vpn`.
+`Quickshell.Networking` nestačí, zná jen ethernet a Wi-Fi.
+
+- `status` → JSON s ethernetem, konektivitou a všemi profily typu `vpn` a `wireguard`
+- `toggle <uuid>` → připojit/odpojit, výsledek hlásí mako
+- `forget <uuid>` → smazat heslo z klíčenky
+- `watch`, `waybar` → proud událostí, žádný polling. V HUD běží jen s otevřeným panelem.
+
+**Do repa nepatří žádné jméno, server, UUID ani certifikát VPN** — je veřejné. Postup importu
+`.ovpn` je v `README.md`; certifikáty patří do `~/.pki/openvpn/<název>/`.
+
+Heslo ke klíči (`cert-pass-flags` 1 = klíčenka, 2 = ptát se pokaždé) musí dodat skript,
+protože tu neběží žádný NM secret agent (`nm-applet`). Ověří ho nejdřív lokálně přes
+`openssl pkey` a porovná klíč s certifikátem, teprve pak ho uloží do gnome-keyringu a předá
+NM rourou přes `passwd-file` — nikdy v argumentech ani na disku. Jiná tajemství (třeba
+jméno a heslo) neumí, připojení skončí chybou z `nmcli`.
+
+Pasti:
+
+- **`nmcli connection import` vybalí certifikáty do
+  `~/.local/share/networkmanagement/certificates/`** (naměřeno s pluginem 1.12.5) a nastaví
+  `autoconnect=yes` i `never-default=no`, tedy VPN pro veškerý provoz.
+- **Prompt není ve wofi s prázdným seznamem vidět** — je to placeholder a ten při fokusu
+  zmizí. Výzva je proto jediná položka seznamu a `--exec-search` zařídí, že se vrátí
+  napsaný text, ne ta položka.
+- **`--cache-file /dev/null` u hesla nevynechávat**, wofi v dmenu režimu odeslaný text ukládá.
+- **`LC_ALL=C.UTF-8`, ne `C`**: v holém `C` bash nerozbalí `\uXXXX` nad ASCII a místo ikony
+  vypíše escape. K tomu `unset LANGUAGE`, jinak smí gettext překládat dál.
+- **`watch` musí `gdbus monitor` zabít sám** (trap), jinak by po každém zavření panelu
+  jeden zůstal viset. Kontrola: `pgrep -af 'gdbus monitor'` smí se zavřeným panelem ukázat
+  jen ten od waybaru.
+- Dialog zavře panel, protože by si s ním wofi konkurovalo o klávesnici.
+
 #### Vzhled
 
 Cyberpunk 2077 formální jazyk, paleta **Tokyo Night** (stejná jako mako a satty, ne
@@ -962,7 +1010,7 @@ hyprctl layers -j | jq -r '.[].levels | to_entries[] | .value[]
 
 #### Další iterace
 
-Wi-Fi, Bluetooth ani baterie tu nejsou, protože je stroj nemá (`rfkill list` prázdný,
+Wi-Fi, Bluetooth ani baterie v panelu nejsou (sekce Network umí jen ethernet a VPN), protože je stroj nemá (`rfkill list` prázdný,
 UPower zná jen `DisplayDevice`). Pro budoucí dlaždici „Performance" je správný backend
 **`power-profiles-daemon`** (běží, `CpuDriver: amd_pstate`) přes
 `org.freedesktop.UPower.PowerProfiles`, **ne** sahání na cpufreq governory — s

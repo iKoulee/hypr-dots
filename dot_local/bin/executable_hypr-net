@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+#
+# Stav sítě a ovládání VPN nad NetworkManagerem.
+#
+# Použití: hypr-net [status|watch|waybar]
+#          hypr-net [toggle|forget] <uuid>
+#
+#   status  jeden JSON s ethernetem, konektivitou a seznamem VPN (čte ho HUD)
+#   watch   vypíše řádek při každé změně v NetworkManageru
+#   waybar  průběžný JSON pro modul custom/vpn
+#   toggle  připojí nebo odpojí VPN, výsledek ohlásí notifikací
+#   forget  smaže heslo ke klíči z klíčenky
+#
+# Žádné jméno ani UUID připojení tu není natvrdo a nemá být — repo je veřejné,
+# seznam se vždycky čte z NetworkManageru.
+set -euo pipefail
+
+# LC_ALL: hodnoty jako "connected" nmcli překládá podle locale. Musí to být
+# C.UTF-8, holé C by rozbilo diakritiku ve jménech připojení. A LANGUAGE pryč,
+# u jiného locale než přesně "C" má v gettextu přednost.
+# LD_LIBRARY_PATH: z HUD se dědí adresář od host-gl, z terminálu systémové
+# knihovny; nixové wofi nechce ani jedno.
+# GDK_BACKEND: s x11 wofi skončí na "Failed to connect to wayland compositor".
+export LC_ALL=C.UTF-8
+unset LANGUAGE LD_LIBRARY_PATH GDK_BACKEND
+export PATH="$HOME/.nix-profile/bin:$PATH"
+
+# Systémové nástroje absolutně, ať je nepřestíní nixový profil: nmcli musí
+# sedět na verzi běžícího démona.
+readonly NMCLI=/usr/bin/nmcli
+readonly OPENSSL=/usr/bin/openssl
+readonly SECRET_TOOL=/usr/bin/secret-tool
+readonly GDBUS=/usr/bin/gdbus
+
+readonly MAX_ATTEMPTS=3
+
+usage() {
+    echo "Použití: $(basename "$0") [status|watch|waybar] | [toggle|forget] <uuid>" >&2
+}
+
+notify() {
+    notify-send -a "hypr-net" "$@" 2>/dev/null || true
+}
+
+fail() {
+    echo "$1: $2" >&2
+    notify -u critical "$1" "$2"
+    exit 1
+}
+
+# ---- čtení stavu ---------------------------------------------------------
+
+# Řádky "uuid<TAB>typ<TAB>stav<TAB>jméno" pro všechny VPN a WireGuard profily.
+# Jméno je v nmcli výstupu poslední schválně, může obsahovat dvojtečku.
+list_vpns() {
+    local -A active=()
+    local uuid type state name
+
+    while IFS=: read -r uuid state; do
+        [[ -n "$uuid" ]] && active["$uuid"]="$state"
+    done < <("$NMCLI" -t -e no -f UUID,STATE connection show --active)
+
+    while IFS=: read -r uuid type name; do
+        [[ "$type" == vpn || "$type" == wireguard ]] || continue
+        case "${active[$uuid]:-}" in
+            activated)  state=on ;;
+            activating) state=connecting ;;
+            *)          state=off ;;
+        esac
+        printf '%s\t%s\t%s\t%s\n' "$uuid" "$type" "$state" "$name"
+    done < <("$NMCLI" -t -e no -f UUID,TYPE,NAME connection show)
+}
+
+# "rozhraní<TAB>stav" prvního spravovaného ethernetu, připojený má přednost.
+# Dockerové veth jsou taky "ethernet", ale NM je nespravuje.
+find_ethernet() {
+    local dev type state fallback=""
+    while IFS=: read -r dev type state; do
+        [[ "$type" == ethernet && "$state" != unmanaged ]] || continue
+        if [[ "$state" == connected ]]; then
+            printf '%s\t%s\n' "$dev" "$state"
+            return 0
+        fi
+        [[ -n "$fallback" ]] || fallback="$dev"$'\t'"$state"
+    done < <("$NMCLI" -t -e no -f DEVICE,TYPE,STATE device status)
+    [[ -z "$fallback" ]] || printf '%s\n' "$fallback"
+}
+
+cmd_status() {
+    local iface="" state="" ip="" gateway="" connectivity vpns
+    IFS=$'\t' read -r iface state < <(find_ethernet) || true
+    if [[ -n "$iface" ]]; then
+        # Adres může být víc, oddělené " | "; panel ukazuje první.
+        ip="$("$NMCLI" -e no -g IP4.ADDRESS device show "$iface")"
+        ip="${ip%% | *}"
+        gateway="$("$NMCLI" -e no -g IP4.GATEWAY device show "$iface")"
+    fi
+    connectivity="$("$NMCLI" -t -f CONNECTIVITY general)"
+    vpns="$(list_vpns)"
+
+    jq -cn --arg iface "$iface" --arg state "$state" --arg ip "${ip%%/*}" \
+        --arg gateway "$gateway" --arg connectivity "$connectivity" --arg vpns "$vpns" '
+        {
+            ethernet: {iface: $iface, ip: $ip, gateway: $gateway,
+                       connected: ($state == "connected")},
+            connectivity: $connectivity,
+            vpns: [$vpns | split("\n")[] | select(length > 0) | split("\t")
+                   | {uuid: .[0], type: .[1], state: .[2], name: (.[3:] | join("\t"))}]
+        }'
+}
+
+# ---- sledování změn ------------------------------------------------------
+
+# Signály z D-Bus místo pollingu. `nmcli monitor` nestačí, stav VPN aktivace
+# nehlásí. Dávka signálů se slije do jedné události.
+watch_changes() {
+    local callback="$1" line pid
+    exec 3< <(exec "$GDBUS" monitor --system --dest org.freedesktop.NetworkManager 2>/dev/null)
+    pid=$!
+    # Bez úklidu by po zavření panelu zůstal gdbus viset.
+    # shellcheck disable=SC2064
+    trap "kill $pid 2>/dev/null || true" EXIT
+    trap 'exit 0' TERM INT HUP PIPE
+
+    "$callback"
+    while IFS= read -r line <&3; do
+        [[ "$line" =~ (ActiveConnections|Connection\.Active|VPN\.Connection|Settings\.|Connectivity|Ip4Config|\'State\') ]] || continue
+        while IFS= read -r -t 0.2 line <&3; do :; done
+        "$callback"
+    done
+}
+
+emit_change() {
+    echo changed
+}
+
+# Prázdný text modul ve waybaru schová. Ikona (fa-shield) je escape uvnitř jq,
+# takže nezávisí na locale a neztratí se při editaci.
+emit_waybar() {
+    local names
+    names="$(list_vpns | awk -F'\t' '$3 == "on" { print $4 }')"
+    jq -cn --arg names "$names" '
+        if $names == "" then {text: "", tooltip: "", class: ""}
+        else {text: "\uf132",
+              tooltip: ("VPN: " + ($names | gsub("\n"; ", ")
+                        | gsub("&"; "&amp;") | gsub("<"; "&lt;"))),
+              class: "on"}
+        end'
+}
+
+# ---- připojení -----------------------------------------------------------
+
+# Hodnota klíče z vpn.data ("ca = /cesta, cert = /cesta, …").
+vpn_data() {
+    "$NMCLI" -e no -g vpn.data connection show "$1" \
+        | sed 's/, /\n/g' | sed -n "s/^$2 = //p"
+}
+
+# Heslo jde do openssl stdinem, ne argumentem — ten by byl vidět v `ps`.
+key_unlocks() {
+    printf '%s\n' "$2" | "$OPENSSL" pkey -in "$1" -passin stdin -pubout 2>/dev/null
+}
+
+ask_password() {
+    local answer
+    # Otevřený panel drží klávesnici i focus grab, wofi by se s ním přetahovalo.
+    "$HOME/.local/bin/hypr-hud" close >/dev/null 2>&1 || true
+    # Výzva je jediná položka seznamu, ne --prompt: ten je placeholder a s prázdným
+    # seznamem má fokus pole, takže není vidět. --exec-search vrací napsaný text
+    # místo té položky. --cache-file: v dmenu režimu wofi odeslaný text ukládá.
+    answer="$(printf '%s\n' "$1" | wofi --show dmenu --password --exec-search \
+        --cache-file /dev/null --define allow_markup=false \
+        --prompt "Heslo" --width 460 --height 160)" || return 1
+    [[ "$answer" != "$1" ]] || return 1
+    printf '%s' "$answer"
+}
+
+# Nastaví PASSWORD na ověřené heslo ke klíči. Ověřuje se lokálně, takže překlep
+# neskončí třicetivteřinovým čekáním na server a do klíčenky se nic špatného
+# neuloží. Návratový kód 1 = uživatel dialog zavřel.
+obtain_password() {
+    local uuid="$1" name="$2" key="$3" cert="$4" save="$5"
+    local cert_pub key_pub attempt prompt
+
+    cert_pub="$("$OPENSSL" x509 -in "$cert" -noout -pubkey 2>/dev/null)" \
+        || fail "VPN $name" "Certifikát nejde přečíst: $cert"
+
+    PASSWORD="$("$SECRET_TOOL" lookup service hypr-net uuid "$uuid" 2>/dev/null || true)"
+    if [[ -n "$PASSWORD" ]] && key_pub="$(key_unlocks "$key" "$PASSWORD")"; then
+        [[ "$key_pub" == "$cert_pub" ]] || fail "VPN $name" "Klíč nepatří k certifikátu: $key"
+        return 0
+    fi
+
+    prompt="Heslo ke klíči VPN $name"
+    for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
+        PASSWORD="$(ask_password "$prompt")" || return 1
+        [[ -n "$PASSWORD" ]] || return 1
+        if key_pub="$(key_unlocks "$key" "$PASSWORD")"; then
+            [[ "$key_pub" == "$cert_pub" ]] || fail "VPN $name" "Klíč nepatří k certifikátu: $key"
+            if [[ "$save" == 1 ]]; then
+                printf '%s' "$PASSWORD" | "$SECRET_TOOL" store --label="VPN $name" \
+                    service hypr-net uuid "$uuid" \
+                    || notify "VPN $name" "Heslo se nepodařilo uložit do klíčenky"
+            fi
+            return 0
+        fi
+        prompt="Špatné heslo, znovu ($((attempt + 1))/$MAX_ATTEMPTS)"
+    done
+    fail "VPN $name" "Heslo ke klíči nesouhlasí"
+}
+
+connect() {
+    local uuid="$1" type="$2" name="$3" flags="" key="" cert="" file field out
+    PASSWORD=""
+
+    if [[ "$type" == vpn ]]; then
+        # Smazaný soubor je nejčastější důvod, proč importovaný profil přestane
+        # fungovat, a NM ho hlásí jen obecným selháním.
+        for field in ca cert key tls-crypt-v2 tls-crypt ta; do
+            file="$(vpn_data "$uuid" "$field")"
+            [[ -z "$file" || -r "$file" ]] || fail "VPN $name" "Chybí soubor ($field): $file"
+        done
+        # 1 = heslo drží agent (klíčenka), 2 = neukládat a ptát se pokaždé
+        flags="$(vpn_data "$uuid" cert-pass-flags)"
+        if [[ "$flags" == 1 || "$flags" == 2 ]]; then
+            key="$(vpn_data "$uuid" key)"
+            cert="$(vpn_data "$uuid" cert)"
+            obtain_password "$uuid" "$name" "$key" "$cert" "$flags" || exit 0
+        fi
+    fi
+
+    # printf je builtin a passwd-file roura, takže heslo není v argumentech
+    # žádného procesu ani na disku.
+    if [[ -n "$PASSWORD" ]]; then
+        out="$("$NMCLI" --wait 30 connection up uuid "$uuid" \
+            passwd-file <(printf 'vpn.secrets.cert-pass:%s\n' "$PASSWORD") 2>&1)" \
+            || fail "VPN $name se nepřipojila" "$out"
+    else
+        out="$("$NMCLI" --wait 30 connection up uuid "$uuid" 2>&1)" \
+            || fail "VPN $name se nepřipojila" "$out"
+    fi
+    notify "VPN připojena" "$name"
+}
+
+# Najde VPN podle UUID a nastaví V_TYPE, V_STATE, V_NAME.
+find_vpn() {
+    local uuid
+    while IFS=$'\t' read -r uuid V_TYPE V_STATE V_NAME; do
+        [[ "$uuid" != "$1" ]] || return 0
+    done < <(list_vpns)
+    fail "VPN" "Připojení $1 neexistuje"
+}
+
+cmd_toggle() {
+    local uuid="$1" out
+    find_vpn "$uuid"
+
+    # Druhý klik během připojování nebo otevřeného dialogu se ignoruje.
+    exec 9>"${XDG_RUNTIME_DIR:-/tmp}/hypr-net-$uuid.lock"
+    flock -n 9 || exit 0
+
+    if [[ "$V_STATE" == off ]]; then
+        connect "$uuid" "$V_TYPE" "$V_NAME"
+    else
+        out="$("$NMCLI" --wait 15 connection down uuid "$uuid" 2>&1)" \
+            || fail "VPN $V_NAME se neodpojila" "$out"
+        notify "VPN odpojena" "$V_NAME"
+    fi
+}
+
+cmd_forget() {
+    find_vpn "$1"
+    "$SECRET_TOOL" clear service hypr-net uuid "$1" || true
+    notify "VPN $V_NAME" "Uložené heslo smazáno"
+}
+
+case "${1:-status}" in
+    status) cmd_status ;;
+    watch)  watch_changes emit_change ;;
+    waybar) watch_changes emit_waybar ;;
+    toggle|forget)
+        [[ -n "${2:-}" ]] || { usage; exit 2; }
+        "cmd_$1" "$2"
+        ;;
+    *) usage; exit 2 ;;
+esac

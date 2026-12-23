@@ -89,6 +89,10 @@ hud-close:
 hud-ipc:
     ~/.local/bin/hypr-hud show
 
+# Co vidí control center: ethernet, konektivita a seznam VPN
+net-status:
+    @~/.local/bin/hypr-net status | jq .
+
 # Spustit control center na popředí s logy (dvě instance by si přebily IPC cíl)
 hud-debug:
     systemctl --user stop hypr-hud.service

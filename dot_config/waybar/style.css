@@ -253,6 +253,7 @@ window#waybar {
 #cpu,
 #memory,
 #network,
+#custom-vpn,
 #pulseaudio,
 #custom-hud,
 #custom-dnd,
@@ -275,6 +276,7 @@ window#waybar {
 #cpu,
 #memory,
 #network,
+#custom-vpn,
 #pulseaudio {
     background-image: linear-gradient(@line, @line);
     background-position: right center;
@@ -297,6 +299,7 @@ window#waybar {
 #memory               { color: @warn; }
 #network              { color: @accent; }
 #network.disconnected { color: @danger; }
+#custom-vpn           { color: @ok; }
 #pulseaudio           { color: @accent-hot; }
 #pulseaudio.muted     { color: @danger; }
 #custom-hud           { color: @accent-hot; }
@@ -329,6 +332,7 @@ window#waybar {
 
 #custom-hud:hover,
 #custom-dnd:hover,
+#custom-vpn:hover,
 #pulseaudio:hover,
 #mpris:hover {
     color: @accent-hot;

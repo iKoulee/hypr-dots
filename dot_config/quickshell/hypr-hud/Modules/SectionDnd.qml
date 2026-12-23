@@ -7,7 +7,7 @@ import qs.Widgets
 HudTile {
     id: section
 
-    index: "03"
+    index: "04"
     label: "Do not disturb"
     accent: Style.danger
     attention: Dnd.active

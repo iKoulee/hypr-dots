@@ -10,7 +10,7 @@
     "reload_style_on_change": true,
     "modules-left": ["hyprland/workspaces"],
     "modules-center": ["mpris", "clock"],
-    "modules-right": ["custom/dnd", "tray", "cpu", "memory", "network", "hyprland/language", "pulseaudio", "custom/hud", "custom/logout", "custom/reboot", "custom/poweroff"],
+    "modules-right": ["custom/dnd", "tray", "cpu", "memory", "network", "custom/vpn", "hyprland/language", "pulseaudio", "custom/hud", "custom/logout", "custom/reboot", "custom/poweroff"],
 
     "custom/hud": {
         "format": "\uf1de",
@@ -104,13 +104,23 @@
     },
     
     "network": {
+        "interface": "en*",
         "format-ethernet": "\udb80\ude00 {ipaddr}",
         "format-disconnected": "⚠ Odpojeno",
         "tooltip-format": "{ifname} via {gwaddr}"
     },
 
+    "custom/vpn": {
+        "exec": "$HOME/.local/bin/hypr-net waybar",
+        "return-type": "json",
+        "restart-interval": 5,
+        "on-click": "$HOME/.local/bin/hypr-hud toggle",
+        "tooltip": true
+    },
+
     "hyprland/language": {
         "format": "{}",
+        "keyboard-name": "keychron-keychron-k10-max",
         "format-en": "US",
         "format-cs": "CZ"
     }, 

@@ -50,7 +50,7 @@ Bez démona **waybar modul `mpris` nevidí metadata** — jeho výchozí `"playe
 nix profile install nixpkgs#quickshell
 ```
 
-Přináší binárky `qs` a `quickshell`. `nixGL` už v profilu je a je potřeba — bez něj se panel nevykreslí.
+Přináší binárky `qs` a `quickshell`. `nixGL` potřeba není — NVIDIA knihovny hostitele dodá wrapper `~/.local/bin/host-gl` z tohohle repa.
 
 Control center se vyvolá `Super+C` nebo `just hud`. Panel běží jako `hypr-hud.service` a je schovaný, dokud ho nevyvoláš.
 
@@ -60,7 +60,7 @@ Po prvním nasazení si pro doplňování v editoru vytvoř prázdný soubor, kt
 touch ~/.config/quickshell/hypr-hud/.qmlls.ini
 ```
 
-Bez `nixGL` panel **tiše nenaběhne** — quickshell se spustí, načte config a pak skončí na `EGL not available` → `Failed to create RHI`, takže se okno nevykreslí a v `journalctl --user -u hypr-hud` je jen varování. Podrobnosti a naměřená tabulka jsou v sekci Control center v `CLAUDE.md`.
+Bez `host-gl` panel **tiše nenaběhne** — quickshell se spustí, načte config a pak skončí na `EGL not available` → `Failed to create RHI`, takže se okno nevykreslí a v `journalctl --user -u hypr-hud` je jen varování. Podrobnosti a naměřená tabulka jsou v sekci Control center v `CLAUDE.md`.
 
 ## Instalace RDP serveru (wayrdp)
 
@@ -270,6 +270,6 @@ Chezmoi source dir (symlink na `~/repos/GitHub/iKoulee/hypr-dots`, viz výše) j
 
 - **Control center nemá dlaždice Wi-Fi, Bluetooth ani baterie.** Stroj je nemá — desktop s ethernetem a `wg0`, žádný Wi-Fi ani Bluetooth řadič (`rfkill list` je prázdný), žádná baterie. Night Light a Caffeine jsou vědomě odložené na další iteraci.
 
-- **Nixové Qt aplikace potřebují zvláštní zacházení s `LD_LIBRARY_PATH`.** Týká se to KeePassXC, hyprpolkitagentu a QuickShellu; u QuickShellu navíc nestačí proměnnou odstranit, musí projít přes `nixGL`. Naměřená tabulka je v sekci Control center v `CLAUDE.md`. Projevuje se to tiše — buď hláškou o verzi Qt, nebo tím, že se okno prostě nevykreslí.
+- **Nixové Qt aplikace potřebují zvláštní zacházení s `LD_LIBRARY_PATH`.** Týká se to KeePassXC, hyprpolkitagentu a QuickShellu; u QuickShellu navíc nestačí proměnnou odstranit, musí projít přes `host-gl`. Naměřená tabulka je v sekci Control center v `CLAUDE.md`. Projevuje se to tiše — buď hláškou o verzi Qt, nebo tím, že se okno prostě nevykreslí.
 
 - **hyprpaper nenačte tapetu z `hyprpaper.conf` automaticky.** Po startu `hyprpaper.service` se v logu objeví `Monitor DP-2 has no target: no wp will be created`, i když `preload`/`wallpaper` řádky v configu jsou správně (ověřeno i s absolutní cestou bez `~`). Zatím nevyřešeno — jde o samostatný, od tohoto deploymentu nezávislý bug (viz `journalctl --user -u hyprpaper.service`). Dočasný obchvat: po startu ručně `hyprctl hyprpaper wallpaper "DP-2,<cesta k obrázku>"`.

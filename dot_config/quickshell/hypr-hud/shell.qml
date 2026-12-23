@@ -22,7 +22,7 @@ ShellRoot {
     }
 
     // Vyvolání zvenčí: `qs -c hypr-hud ipc call hud toggle`, obalené
-    // v ~/.local/bin/hypr-hud (ten řeší LD_LIBRARY_PATH a nixGL).
+    // v ~/.local/bin/hypr-hud (ten řeší LD_LIBRARY_PATH a host-gl).
     //
     // Anotace typů argumentů i návratu jsou POVINNÉ — bez nich se funkce
     // vůbec nezaregistruje a selže to tiše. Kontrola: `just hud-ipc`.

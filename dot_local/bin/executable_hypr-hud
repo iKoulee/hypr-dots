@@ -14,12 +14,9 @@
 #     (stejná past jako u keepassxc). Jenže samotné `unset` nestačí — nixové
 #     libglvnd pak sice najde ICD v /usr/share/glvnd/egl_vendor.d, ale EGL
 #     stejně nenaběhne a Qt skončí na "EGL not available" → "Failed to create
-#     RHI" → okno se vůbec nevykreslí. Proto nixGL, který nastaví LD_LIBRARY_PATH
-#     na nixové NVIDIA 595.84 knihovny (= verze hostitelského driveru) a žádné
-#     Qt v něm není. Naměřená tabulka všech variant je v CLAUDE.md.
-#
-#     nixGL k LD_LIBRARY_PATH připojuje tu stávající, takže `unset` musí být
-#     před ním — jinak by se systémové Qt vrátilo zadními vrátky.
+#     RHI" → okno se vůbec nevykreslí. Proto ~/.local/bin/host-gl, který proměnnou
+#     nahradí adresářem jen s NVIDIA knihovnami hostitele. Naměřená tabulka všech
+#     variant je v CLAUDE.md. IPC volání nic nekreslí, tam unset stačí.
 #
 #  2) Obaluje `qs ipc call`, ať keybind, justfile i ruka v terminálu volají
 #     jednu a tu samou věc.
@@ -30,7 +27,7 @@ export PATH="$HOME/.nix-profile/bin:$PATH"
 
 readonly CONFIG="hypr-hud"
 readonly TARGET="hud"
-readonly NIXGL="$HOME/.nix-profile/bin/nixGL"
+readonly HOST_GL="$HOME/.local/bin/host-gl"
 readonly QS="$HOME/.nix-profile/bin/qs"
 
 usage() {
@@ -39,17 +36,17 @@ usage() {
 
 case "${1:-toggle}" in
     toggle|open|close|state)
-        exec "$NIXGL" "$QS" -c "$CONFIG" ipc call "$TARGET" "$1"
+        exec "$QS" -c "$CONFIG" ipc call "$TARGET" "$1"
         ;;
     # Výpis registrovaných IPC cílů a jejich funkcí. Funkce bez anotace
     # návratového typu se tiše nezaregistruje, tohle je jediná kontrola.
     show)
-        exec "$NIXGL" "$QS" -c "$CONFIG" ipc show
+        exec "$QS" -c "$CONFIG" ipc show
         ;;
     # Ladění: běh na popředí s logy. Nejdřív `systemctl --user stop hypr-hud`,
     # dvě instance stejného configu by si IPC cíl přebíjely.
     run)
-        exec "$NIXGL" "$QS" -c "$CONFIG"
+        exec "$HOST_GL" "$QS" -c "$CONFIG"
         ;;
     *)
         usage

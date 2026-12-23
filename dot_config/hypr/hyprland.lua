@@ -572,11 +572,10 @@ hl.device({
 ---------------------
 
 local mainMod = "SUPER" -- Sets "Windows" key as main modifier
-local altMod = "ALT" -- Set alternative modifier
 
 -- Example binds, see https://wiki.hypr.land/Configuring/Basics/Binds/ for more
 hl.bind(mainMod .. " + Q", hl.dsp.exec_cmd(terminal))
-hl.bind(altMod .. " + F4", hl.dsp.window.close())
+hl.bind(mainMod .. " + W", hl.dsp.window.close())
 -- closeWindowBind:set_enabled(false)
 -- Ukončení Hyprlandu. Nativní dispatcher, ne oklika přes `hyprctl dispatch` —
 -- hyprctl je jen v Nix profilu a při startu z display manageru by nemusel být v PATH.
@@ -594,7 +593,7 @@ hl.bind(mainMod .. " + SHIFT + A", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local
 
 -- Control center (QuickShell HUD): hlasitost, přehrávač, DND, hodiny.
 -- Přes ~/.local/bin, ne nixBin — skript odstraní LD_LIBRARY_PATH a spustí qs
--- přes nixGL (nixové Qt 6.11.1 vs. systémové 6.10.2 a chybějící EGL, viz
+-- přes host-gl (nixové Qt 6.11.1 vs. systémové 6.10.2 a chybějící EGL, viz
 -- CLAUDE.md, sekce Control center), a zároveň obaluje `qs ipc call`.
 hl.bind(mainMod .. " + C", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/hypr-hud toggle"))
 

@@ -15,9 +15,9 @@ UnsetEnvironment=LD_LIBRARY_PATH
 # Samotné odstranění ale nestačí: nixové libglvnd pak sice ICD v
 # /usr/share/glvnd/egl_vendor.d najde, ale EGL nenaběhne a Qt skončí na
 # "EGL not available" → "Failed to create RHI" → okno se nevykreslí.
-# nixGL nastaví LD_LIBRARY_PATH na nixové NVIDIA 595.84 knihovny (přesně verze
-# hostitelského driveru) a žádné Qt v nich není. Naměřená tabulka je v CLAUDE.md.
-ExecStart=%h/.nix-profile/bin/nixGL %h/.nix-profile/bin/qs -c hypr-hud
+# host-gl podstrčí NVIDIA knihovny hostitele (verze tak vždy sedí na jaderný modul)
+# a žádné Qt mezi nimi není. Naměřená tabulka je v CLAUDE.md.
+ExecStart=%h/.local/bin/host-gl %h/.nix-profile/bin/qs -c hypr-hud
 Restart=on-failure
 RestartSec=3
 

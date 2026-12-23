@@ -1,0 +1,17 @@
+# Načítá ho výchozí debianí ~/.bashrc, který sám v repu není.
+
+# Kitty hlásí TERM=xterm-kitty a vzdálené stroje k němu většinou nemají
+# terminfo ("unknown terminal type"). `kitten ssh` ho při připojení přenese
+# do domovského adresáře na serveru, root tam není potřeba.
+#
+# Není to holý alias: kitten mimo okno kitty nebo bez terminálu na stdin končí
+# chybou, takže by rozbil třeba `cat soubor | ssh host …`. Skriptů, gitu, scp
+# ani rsync se funkce netýká, ty volají binárku ssh přímo.
+ssh() {
+    if [[ $TERM == xterm-kitty && -n $KITTY_WINDOW_ID && -t 0 && -t 1 ]] \
+        && command -v kitten >/dev/null; then
+        kitten ssh "$@"
+    else
+        command ssh "$@"
+    fi
+}

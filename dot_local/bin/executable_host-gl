@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+#
+# Spustí nixovou GUI aplikaci s NVIDIA knihovnami hostitele.
+#
+# Použití: host-gl <příkaz> [argumenty…]
+#
+# Náhrada za nixGL. Userspace NVIDIA musí přesně sedět na verzi jaderného
+# modulu, jenže nixGL ji má zapečenou při instalaci, zatímco driver aktualizuje
+# apt — po každém updatu se GL tiše rozbil ("EGL not available" → "Failed to
+# create RHI"). Tady se berou knihovny přímo z hostitele, takže verze sedí vždy.
+#
+# Celý /usr/lib/x86_64-linux-gnu do LD_LIBRARY_PATH nesmí: leží tam i systémové
+# Qt, které by přebilo nixové. Proto adresář symlinků jen na NVIDIA knihovny.
+set -euo pipefail
+
+if [[ $# -eq 0 ]]; then
+    echo "Použití: $(basename "$0") <příkaz> [argumenty…]" >&2
+    exit 2
+fi
+
+readonly HOST_LIBS="/usr/lib/x86_64-linux-gnu"
+readonly EGL_ICD="/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
+
+unset LD_LIBRARY_PATH
+
+# Bez NVIDIE není co doplňovat, aplikace si poradí s mesou z nixu.
+if [[ ! -e "$HOST_LIBS/libEGL_nvidia.so.0" || ! -e "$EGL_ICD" ]]; then
+    exec "$@"
+fi
+
+# Verze je v názvu adresáře, takže po updatu driveru vznikne nový.
+version="$(basename "$(readlink -f "$HOST_LIBS/libEGL_nvidia.so.0")")"
+base="${XDG_RUNTIME_DIR:-/run/user/$UID}/host-gl"
+farm="$base/${version#libEGL_nvidia.so.}"
+
+if [[ ! -d "$farm" ]]; then
+    mkdir -p "$base"
+    tmp="$(mktemp -d "$base/.tmp.XXXXXX")"
+    for lib in "$HOST_LIBS"/lib{EGL,GLX,GLESv1_CM,GLESv2}_nvidia.so* "$HOST_LIBS"/libnvidia-*.so*; do
+        if [[ -e "$lib" ]]; then ln -s "$lib" "$tmp/"; fi
+    done
+    # Přejmenování je atomické; když mezitím vyhrál souběžný start, svůj zahodíme.
+    mv -T "$tmp" "$farm" 2>/dev/null || rm -rf "$tmp"
+fi
+
+export LD_LIBRARY_PATH="$farm"
+export __EGL_VENDOR_LIBRARY_FILENAMES="$EGL_ICD"
+# Nixová mesa hledá GBM backend v /run/opengl-driver (jen NixOS). V terminálu
+# proměnnou nastavuje start-hyprland-nix, do systemd services se ale nedostane.
+export GBM_BACKENDS_PATH="$HOST_LIBS/gbm"
+exec "$@"

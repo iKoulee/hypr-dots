@@ -79,7 +79,7 @@ Nová service pro autostart: vytvoř `.service` s `WantedBy=hyprland-session.tar
 do `Wants=` v targetu **a do seznamů v `enable-services`/`disable-services` v `justfile`** —
 jsou tři ručně udržované seznamy a musí sedět všechny. Pokud jde o nixovou GUI aplikaci,
 patří do ní i `UnsetEnvironment=LD_LIBRARY_PATH` (viz sekce Keyring a hesla) — a u Qt6/QML
-aplikace ještě spuštění přes `nixGL` (viz sekce Control center).
+aplikace ještě spuštění přes `host-gl` (viz sekce Control center).
 
 ### Hyprland config: Lua API
 
@@ -249,7 +249,7 @@ workspace přehodnotí** — naměřeno geometrií: ws 2 přepnutý na master se
 v `hyprland.lua`, dočasná = `Super+G`.
 
 **Správa oken z klávesnice je v `hyprland.lua` hned za focus bindy.** `Super+Shift+šipky`
-přesun, `Super+Tab`/`+Shift` swap next/prev, `Super+Ctrl+šipky` resize, `Super+F`/`+Shift`
+přesun, `Super+W` zavření okna, `Super+Tab`/`+Shift` swap next/prev, `Super+Ctrl+šipky` resize, `Super+F`/`+Shift`
 fullscreen/maximized, `Super+Shift+P`/`+C` pin/center, `Super+G`/`+Shift` další/předchozí
 layout aktivního workspace, `Super+Return`/`Super+O` promote/mirror pod `lua:twothirds`
 (viz výš). Naměřené chování:
@@ -342,7 +342,7 @@ Ověřeno po přepnutí: `systemctl --user unset-environment LD_LIBRARY_PATH` + 
 hyprpaper naběhl a `hyprctl hyprpaper listactive` vrátil tapetu, zatímco waybar, mako
 a playerctld běží bez té proměnné úplně.
 
-`GBM_BACKENDS_PATH` ze `start-hyprland-nix` je mrtvá proměnná: chybí v obou seznamech ve
+`GBM_BACKENDS_PATH` ze `start-hyprland-nix` je pro hyprpaper mrtvá proměnná: chybí v obou seznamech ve
 start hooku, takže se do systemd services nedostane, a podle tabulky výše by `LD_LIBRARY_PATH`
 stejně nenahradila.
 
@@ -833,21 +833,28 @@ a loader bere `LD_LIBRARY_PATH` dřív než `DT_RUNPATH` nixové binárky:
 | bez `LD_LIBRARY_PATH` | OK | **ne** — `qt.qpa.wayland: EGL not available` → `Failed to create RHI` |
 | bez + `__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json` | OK | **ne** — EGL pořád nedostupné |
 | `LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/gbm` (žádné Qt) | OK | **ne** — EGL pořád nedostupné |
-| **bez + `nixGL`** | **OK** | **OK** |
+| bez + `nixGL` 595.84, jádro 595.112.07 | OK | **ne** — verze nesedí, EGL nedostupné |
+| bez + NVIDIA knihovny hostitele + systémový ICD, bez `GBM_BACKENDS_PATH` | OK | **ne** — `MESA-LOADER: failed to open …`, EGL nedostupné |
+| **bez + `host-gl`** (totéž + `GBM_BACKENDS_PATH`) | **OK** | **OK** |
 
-`nixGL` je už v profilu a je to přesně nvidia-x11 **595.84**, tedy verze hostitelského
-driveru. Nastaví `__EGL_VENDOR_LIBRARY_FILENAMES` na nixový ICD a `LD_LIBRARY_PATH` na
-nixové NVIDIA/libglvnd knihovny — žádné Qt v nich není, takže se Qt vrátí k `DT_RUNPATH`.
-**`unset LD_LIBRARY_PATH` musí být před nixGL**, protože nixGL k proměnné existující
-hodnotu připojuje; jinak by se systémové Qt vrátilo zadními vrátky.
+**`dot_local/bin/executable_host-gl` nahradil `nixGL`** (12/2026). Userspace NVIDIA musí
+přesně sedět na verzi jaderného modulu; `nixGL` ji má zapečenou při instalaci, zatímco
+driver aktualizuje apt, takže panel po updatu přestal fungovat — služba běžela, IPC
+odpovídalo, jen se nevytvořilo okno. `host-gl` v `$XDG_RUNTIME_DIR/host-gl/<verze>/` založí
+symlinky **jen na NVIDIA knihovny hostitele** a na ten adresář nastaví `LD_LIBRARY_PATH`
+(plus `__EGL_VENDOR_LIBRARY_FILENAMES` na systémový ICD a `GBM_BACKENDS_PATH` na systémové
+GBM backendy). **Testuj to vždy přes službu, ne z terminálu** — ten `GBM_BACKENDS_PATH`
+dědí ze `start-hyprland-nix`, systemd ne, takže z terminálu projde i rozbitá varianta. Systémové Qt mezi nimi není, takže
+se Qt najde přes `DT_RUNPATH`. Stávající `LD_LIBRARY_PATH` si odstraňuje sám.
 
-Proto `hypr-hud.service` má `UnsetEnvironment=LD_LIBRARY_PATH` **i** `ExecStart` přes nixGL,
-a `dot_local/bin/executable_qs` je shim ve stejném duchu jako `executable_keepassxc`.
+Proto `hypr-hud.service` má `ExecStart` přes `host-gl` (`UnsetEnvironment=LD_LIBRARY_PATH`
+zůstává), a `dot_local/bin/executable_qs` je shim ve stejném duchu jako `executable_keepassxc`.
+`qs ipc call` nic nekreslí, tam stačí `unset`.
 Na hyprpaper `UnsetEnvironment` pořád **nepatří** (viz sekce Tapeta) — rozhoduje se to per-service.
 
-V logu služby zůstávají dvě `MESA-LOADER: failed to open …/run/opengl-driver/lib/gbm/…`
-varování. Jsou neškodná — je to nixová mesa hledající NixOS-only cestu, zatímco render
-jede přes NVIDIA EGL z nixGL. Panel se vykresluje.
+Když se panel přesto nevykreslí, porovnej `/sys/module/nvidia/version` s verzí
+`/usr/lib/x86_64-linux-gnu/libEGL_nvidia.so.0` — po updatu driveru bez restartu se liší
+a nepomůže nic než reboot.
 
 #### Pasti
 
@@ -1097,7 +1104,7 @@ absolutní cestou. Dorovnané je to až od doby, kdy `start-hyprland-nix` předs
 
 **Každá další nixová Qt/GTK aplikace bude potřebovat obojí.** A u Qt6 aplikace, která
 sama kreslí okno, to nestačí — po odstranění proměnné Qt nenajde EGL a okno se nevykreslí.
-Tam je potřeba ještě `nixGL`; naměřená tabulka je v sekci Control center.
+Tam je potřeba ještě `host-gl`; naměřená tabulka je v sekci Control center.
 
 **Past má i opačný směr:** systémový `LD_LIBRARY_PATH` neláme jen nixové aplikace, ale
 i systémové, které mají privátní knihovny mimo `ld.so.cache` a shánějí je přes `$ORIGIN`.

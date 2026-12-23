@@ -84,6 +84,9 @@ Singleton {
     readonly property string iconBell:    "\uF0F3"   // fa-bell
     readonly property string iconBellOff: "\uF1F6"   // fa-bell-slash
     readonly property string iconSpeaker: "\uF025"   // fa-headphones (fallback zařízení)
+    // Mimo BMP (U+F0200), proto surrogate pár.
+    readonly property string iconEthernet: "\uDB80\uDE00"   // nf-md-ethernet
+    readonly property string iconVpn:     "\uF132"   // fa-shield
 
     // ---- Doby animací ---------------------------------------------------
     readonly property int durFast:   120

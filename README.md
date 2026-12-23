@@ -62,6 +62,27 @@ touch ~/.config/quickshell/hypr-hud/.qmlls.ini
 
 Bez `host-gl` panel **tiše nenaběhne** — quickshell se spustí, načte config a pak skončí na `EGL not available` → `Failed to create RHI`, takže se okno nevykreslí a v `journalctl --user -u hypr-hud` je jen varování. Podrobnosti a naměřená tabulka jsou v sekci Control center v `CLAUDE.md`.
 
+## VPN v control centeru
+
+Sekce Network ukazuje všechny VPN a WireGuard profily, které zná NetworkManager. Do repozitáře žádný profil nepatří, je to stav stroje. OpenVPN potřebuje systémový balíček `network-manager-openvpn`.
+
+Import `.ovpn` s vloženými certifikáty je uloží mimo `~/.pki`, a pokud na ně `.ovpn` jen odkazuje, zůstane profil viset na původních souborech a po jejich smazání přestane fungovat. Certifikáty proto ulož do `~/.pki/openvpn/<název>/` (adresář 0700, soubory 0600) a profil na ně přesměruj:
+
+```bash
+nmcli connection import type openvpn file profil.ovpn
+nmcli connection modify profil connection.id <název> connection.autoconnect no \
+  ipv4.never-default yes ipv6.never-default yes \
+  +vpn.data "ca=$HOME/.pki/openvpn/<název>/ca.pem" \
+  +vpn.data "cert=$HOME/.pki/openvpn/<název>/cert.pem" \
+  +vpn.data "key=$HOME/.pki/openvpn/<název>/key.pem" \
+  +vpn.data "cert-pass-flags=1"
+```
+
+- Totéž platí pro `tls-crypt-v2`, `tls-crypt` nebo `ta`, pokud je profil má. Cesty zkontroluj přes `nmcli -g vpn.data connection show <název>`.
+- `never-default` posílá do VPN jen firemní sítě. Import ho sám nenastaví, takže by VPN převzala veškerý provoz.
+- `cert-pass-flags=1` znamená, že heslo ke klíči drží klíčenka: `hypr-net` se na něj zeptá při prvním připojení. S hodnotou `2` se ptá pokaždé.
+- Uložené heslo smaže `hypr-net forget <uuid>`.
+
 ## Instalace RDP serveru (wayrdp)
 
 Vzdálený přístup k běžící session běžným RDP klientem (mstsc, Remmina, FreeRDP) na portu **3390**. wayrdp v nixpkgs není, balíček je v `nix/wayrdp.nix`:

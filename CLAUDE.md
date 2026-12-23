@@ -39,6 +39,7 @@ just --list           # přehled všech příkazů
 | `dot_config/waybar/` | `~/.config/waybar/` |
 | `dot_config/wofi/` | `~/.config/wofi/` |
 | `dot_config/mako/` | `~/.config/mako/` |
+| `dot_config/kitty/` | `~/.config/kitty/` (jen `Shift+Insert` → clipboard, zbytek jsou výchozí hodnoty) |
 | `dot_config/systemd/user/` | `~/.config/systemd/user/` |
 | `dot_local/bin/executable_*` | `~/.local/bin/` (nasazeno jako spustitelné) |
 | `dot_local/share/applications/` | `~/.local/share/applications/` |
@@ -643,8 +644,8 @@ Pasti:
   ukončení shellu. Pro opak je potřeba tu volbu vypnout.
 - **`--class quake-term` se nesmí vypustit.** Bez ní by geometrické pravidlo sedlo na
   každé kitty okno včetně toho ze `Super+Q`. Stejný idiom jako `--app-id` u satty.
-- **kitty není v repu spravované chezmoi** (`dot_config/kitty/` neexistuje), takže odlišení
-  quake instance musí jít přes CLI flagy, ne přes config soubor.
+- **`dot_config/kitty/kitty.conf` platí pro všechna okna kitty**, takže odlišení
+  quake instance musí jít přes CLI flagy, ne přes tenhle soubor.
 - **Samotné `slidevert` u special workspace jede zespodu, ne shora.** Směr se přebíjí
   druhým slovem ve stylu (`CVarList args(ANIMSTYLE, 0, 's')`, kontroluje se `args[1]`),
   a jméno argumentu je kontraintuitivní: používá se `specialWorkspaceIn = "slidevert top"`
